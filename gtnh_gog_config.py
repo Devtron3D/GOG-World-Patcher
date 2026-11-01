@@ -1,0 +1,472 @@
+#!/usr/bin/env python3
+"""
+GTNH Garden of Grind (GoG) config patcher.
+Made for GT New Horizons version 2.9.
+
+Usage:
+    Drop this file in your GTNH instance folder (the one containing .minecraft)
+    and double-click it, or run:  python gtnh_gog_config.py
+    You can still pass a config path explicitly if you want.
+
+Launch the instance at least once first so all configs exist.
+
+The script first CHECKS every file and setting and shows what it found,
+without changing anything. Then it asks before changing each file.
+Each changed file is backed up as <name>.bak before editing.
+"""
+import os
+import re
+import shutil
+import sys
+
+# file -> list of (category, key, value)
+CHANGES = {
+    "GregTech/WorldGeneration.cfg": [
+        ("endasteroids", "B:generateEndAsteroids", "false"),
+    ],
+    "hodgepodge.cfg": [
+        ("tweaks", "B:disableChunkTerrainGeneration", "true"),
+        ("tweaks", "B:disableWorldTypeChunkPopulation", "true"),
+        ("tweaks", "B:disableModdedChunkPopulation", "false"),
+    ],
+    "Natura.cfg": [
+        ("disabler", 'B:"Generate Ash Clouds"', "false"),
+        ("disabler", 'B:"Generate Dark Clouds"', "false"),
+        ("disabler", 'B:"Generate Overworld Clouds"', "false"),
+        ("disabler", 'B:"Generate Sulfur Clouds"', "false"),
+        ("disabler", 'B:"Generate Thornvines"', "false"),
+    ],
+    "Thaumcraft.cfg": [
+        ("world_generation", "B:generate_aura_nodes", "false"),
+        ("world_generation", "B:generate_structures", "false"),
+    ],
+    "TinkersConstruct.cfg": [
+        ("dimblacklist", "B:slimeIslGenDim0", "false"),
+    ],
+    "witchery.cfg": [
+        ("general", "B:GenerateCovens", "false"),
+        ("general", "B:GenerateHobgoblinHuts", "false"),
+        ("general", "B:GenerateShacks", "false"),
+        ("general", "B:GenerateWickerMen", "false"),
+        ("general", "B:GenerateWitchHuts", "false"),
+        ("general", "B:GenerateApothecaries", "true"),  # keep TRUE (clay trade)
+    ],
+}
+
+# ---- Optional: turn off GregTech pollution (asked at start) ----
+# From GT5-Unofficial PollutionConfig: file GregTech/Pollution.cfg,
+# category "Pollution", setting "Activate Pollution" (default true).
+POLLUTION_CFG = "GregTech/Pollution.cfg"
+POLLUTION_CHANGES = [
+    ("pollution", 'B:"Activate Pollution"', "false"),
+]
+
+# ---- Optional: ServerUtilities claiming / chunk loading (asked at start) ----
+# ranks MUST be enabled, otherwise ranks.txt is ignored and players fall back
+# to the built-in limits (100 claimed / 50 loaded chunks).
+# Both files live in .minecraft/serverutilities/, NOT in the config folder.
+SU_CFG = "../serverutilities/serverutilities.cfg"
+SU_CFG_CHANGES = [
+    ("ranks", "B:enabled", "true"),
+    ("world", "B:chunk_claiming", "true"),
+    ("world", "B:chunk_loading", "true"),
+]
+RANKS_FILE = "../serverutilities/server/ranks.txt"
+DEFAULT_CHUNKS = 5000
+MAX_CHUNKS = 30000  # hard limit in ServerUtilities
+
+
+def ranks_changes(claim, load):
+    c = [
+        ("serverutilities.claims.max_chunks", str(claim)),
+        ("serverutilities.chunkloader.max_chunks", str(load)),
+        ("serverutilities.chunkloader.load_offline", "true"),
+    ]
+    return {"player": list(c), "vip": list(c), "admin": list(c)}
+
+
+def ranks_template(claim, load):
+    """Used only if ranks.txt doesn't exist yet."""
+    return f"""// For more info visit https://github.com/GTNewHorizons/ServerUtilities
+
+[player]
+default_player_rank: true
+power: 1
+serverutilities.claims.max_chunks: {claim}
+serverutilities.chunkloader.max_chunks: {load}
+serverutilities.chunkloader.load_offline: true
+serverutilities.homes.max: 1
+serverutilities.homes.warmup: 5s
+serverutilities.homes.cooldown: 5s
+serverutilities.homes.cross_dim: false
+
+[vip]
+power: 20
+serverutilities.chat.name_format: <&bVIP {{name}}&r>
+serverutilities.claims.max_chunks: {claim}
+serverutilities.chunkloader.max_chunks: {load}
+serverutilities.chunkloader.load_offline: true
+serverutilities.homes.max: 1
+serverutilities.homes.warmup: 0s
+serverutilities.homes.cooldown: 1s
+serverutilities.homes.cross_dim: false
+
+[admin]
+default_op_rank: true
+power: 100
+serverutilities.chat.name_format: <&2{{name}}&r>
+serverutilities.claims.max_chunks: {claim}
+serverutilities.chunkloader.max_chunks: {load}
+serverutilities.chunkloader.load_offline: true
+serverutilities.claims.bypass_limits: true
+serverutilities.homes.max: 1
+serverutilities.homes.warmup: 0s
+serverutilities.homes.cooldown: 0s
+serverutilities.homes.cross_dim: false
+"""
+
+
+def ask_number(prompt, default):
+    while True:
+        try:
+            ans = input(f"{prompt} [{default}]: ").strip()
+        except EOFError:
+            return default
+        if not ans:
+            return default
+        if ans.isdigit() and 0 <= int(ans) <= MAX_CHUNKS:
+            return int(ans)
+        print(f"  Please enter a whole number from 0 to {MAX_CHUNKS}.")
+
+
+OPEN_RE = re.compile(r'^\s*(?:"([^"]+)"|([^\s{]+))\s*\{\s*$')
+CLOSE_RE = re.compile(r'^\s*\}\s*$')
+
+
+def find_file(root, rel):
+    """Case-insensitive path lookup (e.g. Worldgeneration vs WorldGeneration)."""
+    cur = root
+    for part in rel.split("/"):
+        if part == "..":
+            cur = os.path.dirname(os.path.abspath(cur))
+            continue
+        if not os.path.isdir(cur):
+            return None
+        match = next((n for n in os.listdir(cur) if n.lower() == part.lower()), None)
+        if match is None:
+            return None
+        cur = os.path.join(cur, match)
+    return cur
+
+
+def norm_key(k):
+    return k.strip().lower()
+
+
+# Files where a missing line may be ADDED (the guide says to add these).
+# Everywhere else the mod writes every setting on first launch, so a missing
+# line means the name is wrong for your version: we warn instead of adding.
+ALLOW_ADD = {"hodgepodge.cfg"}
+
+
+def plan(path, changes, allow_add=False):
+    """Work out what needs changing without touching the file.
+
+    Returns (new_lines, items); items are (status, category, key, value, detail)
+    with status OK, CHANGE, ADD or NOCAT.
+    """
+    with open(path, encoding="utf-8") as f:
+        lines = f.read().splitlines()
+
+    pending = list(changes)
+    items = []
+    replace = {}  # line index -> new text
+    insert = {}   # closing-brace line index -> [lines to insert before it]
+    stack = []
+    for i, line in enumerate(lines):
+        m = OPEN_RE.match(line)
+        if m:
+            stack.append((m.group(1) or m.group(2)).lower())
+        elif CLOSE_RE.match(line) and stack:
+            cat = stack.pop()
+            missing = [c for c in pending if c[0].lower() == cat]
+            if missing and not allow_add:
+                for c in missing:
+                    items.append(("NOCAT", c[0], c[1], c[2],
+                                  f"line not found in [{c[0]}] - NOT added; check the "
+                                  f"setting name for your GTNH version"))
+                    pending.remove(c)
+                missing = []
+            if missing:
+                indent = re.match(r"^(\s*)", line).group(1) + "    "
+                insert[i] = [f"{indent}{c[1]}={c[2]}" for c in missing]
+                for c in missing:
+                    items.append(("ADD", c[0], c[1], c[2],
+                                  f"line not in file, will be added at line {i + 1}"))
+                    pending.remove(c)
+        elif "=" in line and stack:
+            cat = stack[-1]
+            key, _, val = line.partition("=")
+            for c in pending:
+                if c[0].lower() == cat and norm_key(key) == norm_key(c[1]):
+                    if val.strip().lower() == c[2]:
+                        items.append(("OK", c[0], c[1], c[2],
+                                      f"already {c[2]} (line {i + 1})"))
+                    else:
+                        indent = re.match(r"^(\s*)", line).group(1)
+                        replace[i] = f"{indent}{key.strip()}={c[2]}"
+                        items.append(("CHANGE", c[0], c[1], c[2],
+                                      f"{val.strip()} -> {c[2]} (line {i + 1})"))
+                    pending.remove(c)
+                    break
+
+    for c in pending:
+        items.append(("NOCAT", c[0], c[1], c[2],
+                      f"section '{c[0]}' not found - set {c[1]}={c[2]} manually"))
+
+    new_lines = []
+    for i, line in enumerate(lines):
+        new_lines.extend(insert.get(i, []))
+        new_lines.append(replace.get(i, line))
+    return new_lines, items
+
+
+def plan_ranks(path, changes):
+    """Like plan(), but for ranks.txt ([rank] headers, 'key: value' lines)."""
+    with open(path, encoding="utf-8") as f:
+        lines = f.read().splitlines()
+
+    pending = {r: list(c) for r, c in changes.items()}
+    items = []
+    replace = {}
+    insert = {}   # index -> lines to insert before it (len(lines) = end of file)
+    rank = None
+    last_content = {}  # rank -> index of its last non-blank line
+
+    for i, line in enumerate(lines):
+        s = line.strip()
+        m = re.match(r"^\[([^\]]+)\]$", s)
+        if m:
+            rank = m.group(1).strip().lower()
+            last_content[rank] = i
+            continue
+        if not s or s.startswith("//") or rank is None:
+            continue
+        last_content[rank] = i
+        key, sep, val = s.partition(":")
+        if not sep:
+            continue
+        for k, v in pending.get(rank, []):
+            if key.strip().lower() == k.lower():
+                if val.strip().lower() == v:
+                    items.append(("OK", rank, k, v, f"already {v} (line {i + 1})"))
+                else:
+                    replace[i] = f"{key.strip()}: {v}"
+                    items.append(("CHANGE", rank, k, v, f"{val.strip()} -> {v} (line {i + 1})"))
+                pending[rank].remove((k, v))
+                break
+
+    for r, left in pending.items():
+        if not left:
+            continue
+        if r not in last_content:
+            for k, v in left:
+                items.append(("NOCAT", r, k, v, f"rank [{r}] not found - add {k}: {v} manually"))
+            continue
+        at = last_content[r] + 1
+        insert.setdefault(at, []).extend(f"{k}: {v}" for k, v in left)
+        for k, v in left:
+            items.append(("ADD", r, k, v, f"line not in file, will be added at line {at + 1}"))
+
+    new_lines = []
+    for i, line in enumerate(lines):
+        new_lines.extend(insert.get(i, []))
+        new_lines.append(replace.get(i, line))
+    new_lines.extend(insert.get(len(lines), []))
+    return new_lines, items
+
+
+def write(path, new_lines):
+    eol = "\r\n" if os.name == "nt" else "\n"
+    if os.path.exists(path):
+        with open(path, "rb") as f:
+            eol = "\r\n" if b"\r\n" in f.read() else "\n"  # keep the file's own line endings
+        shutil.copy2(path, path + ".bak")
+    else:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(eol.join(new_lines) + eol)
+
+
+def find_config_dir():
+    """Look for the config folder next to this script (GTNH instance root)."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for base in (here, os.getcwd()):
+        for sub in (".minecraft/config", "minecraft/config", "config", ""):
+            cand = os.path.join(base, sub) if sub else base
+            if os.path.isfile(os.path.join(cand, "hodgepodge.cfg")) or \
+               os.path.isdir(os.path.join(cand, "GregTech")):
+                return cand
+    return None
+
+
+def ask(prompt, options):
+    while True:
+        try:
+            ans = input(prompt).strip().lower()
+        except EOFError:
+            return "q"
+        if ans in options:
+            return ans
+        print(f"  Please type one of: {', '.join(options)}")
+
+
+def pause():
+    try:
+        input("\nPress Enter to close...")
+    except EOFError:
+        pass
+
+
+TAGS = {"OK": "  OK      ", "CHANGE": "  CHANGE  ", "ADD": "  ADD     ", "NOCAT": "  !!      "}
+
+
+def print_problems(problems):
+    print("!" * 70)
+    print(f"  ERROR: {len(problems)} thing(s) were NOT found and were NOT changed:")
+    print("!" * 70)
+    for p in problems:
+        print(f"  - {p}")
+    print("!" * 70)
+    print("  Fix these by hand, or launch the instance once and run this again.\n")
+
+
+def main():
+    root = sys.argv[1] if len(sys.argv) > 1 else find_config_dir()
+    if not root or not os.path.isdir(root):
+        print("Couldn't find the config folder. Put this script in your GTNH")
+        print("instance folder (the one containing .minecraft) and run it again.")
+        pause()
+        sys.exit(1)
+    print(f"Using config folder: {root}\n")
+
+    print("This sets up Garden of Grind (GoG) world generation.")
+    print("Made for GTNH version 2.9. Other versions may use different setting names.\n")
+    targets = dict(CHANGES)
+    if ask("Turn OFF GregTech pollution? [y/n] ", ["y", "n"]) == "y":
+        targets[POLLUTION_CFG] = POLLUTION_CHANGES
+    su = ask("Also set up ServerUtilities chunk claiming and chunk loading? [y/n] ", ["y", "n"]) == "y"
+    if su:
+        claim = ask_number("  How many chunks can each player CLAIM?", DEFAULT_CHUNKS)
+        load = ask_number("  How many chunks can each player CHUNK LOAD?", DEFAULT_CHUNKS)
+        targets[SU_CFG] = SU_CFG_CHANGES
+    print()
+
+    # 1) Check everything first. Nothing is changed in this step.
+    print("=== Checking files (nothing is changed yet) ===\n")
+    todo = []
+    problems = []  # everything that was NOT found
+    found_any = 0  # how many files were found at all
+    for rel, changes in targets.items():
+        path = find_file(root, rel)
+        rel = rel.replace("../", "")
+        if path is None:
+            print(f"[MISSING FILE] {rel}")
+            print("  !!      file not found - launch the instance once to generate it\n")
+            problems.append(f"{rel}: FILE NOT FOUND - launch the instance once to generate it")
+            continue
+        new_lines, items = plan(path, changes, allow_add=rel in ALLOW_ADD)
+        found_any += 1
+        print(f"[found] {rel}")
+        for status, cat, key, val, detail in items:
+            print(f"{TAGS[status]}[{cat}] {key}: {detail}")
+            if status == "NOCAT":
+                problems.append(f"{rel}: {key} - {detail}")
+        print()
+        if any(s in ("CHANGE", "ADD") for s, *_ in items):
+            todo.append((rel, path, new_lines, items))
+
+    # ServerUtilities ranks.txt (outside the config folder)
+    rel = "serverutilities/server/ranks.txt"
+    path = os.path.normpath(os.path.join(root, RANKS_FILE))
+    if not su:
+        pass
+    elif os.path.isfile(path):
+        new_lines, items = plan_ranks(path, ranks_changes(claim, load))
+        found_any += 1
+        print(f"[found] {rel}")
+        for status, cat, key, val, detail in items:
+            print(f"{TAGS[status]}[{cat}] {key}: {detail}")
+            if status == "NOCAT":
+                problems.append(f"{rel}: {detail}")
+        if any(s in ("CHANGE", "ADD") for s, *_ in items):
+            todo.append((rel, path, new_lines, items))
+    else:
+        print(f"[MISSING FILE] {rel}")
+        print(f"  CREATE  will be created with {claim} claimed / {load} loaded chunks per player")
+        todo.append((rel, path, ranks_template(claim, load).splitlines(), [("ADD",)]))
+    if su:
+        print()
+
+    if problems:
+        print_problems(problems)
+        if found_any == 0:
+            print("NOTHING was found. Either this is the wrong folder, or the instance")
+            print("has never been launched. Nothing was changed.")
+            pause()
+            sys.exit(1)
+        if todo:
+            print("What do you want to do?")
+            print("  c = continue and fix only what WAS found")
+            print("  q = quit now, change NOTHING")
+            if ask("[c/q] ", ["c", "q", "y", "n"]) in ("q", "n"):
+                print("Quit. Nothing was changed.")
+                pause()
+                sys.exit(1)
+        print()
+
+    if not todo:
+        if problems:
+            print("Nothing else to change, but the problems above still need fixing.")
+            pause()
+            sys.exit(1)
+        print("Nothing to change - everything is already set correctly.")
+        pause()
+        return
+
+    # 2) Ask before changing each file.
+    print("=== Apply changes ===")
+    print("For each file: y = change it, n = skip it, a = change all remaining, q = quit\n")
+    apply_all = False
+    done = 0
+    for rel, path, new_lines, items in todo:
+        n = sum(1 for s, *_ in items if s in ("CHANGE", "ADD"))
+        verb = "Create" if not os.path.exists(path) else f"Apply {n} change(s) to"
+        if not apply_all:
+            ans = ask(f"{verb} {rel}? [y/n/a/q] ", ["y", "n", "a", "q"])
+            if ans == "q":
+                print("  stopped - remaining files left untouched")
+                break
+            if ans == "n":
+                print("  skipped")
+                continue
+            if ans == "a":
+                apply_all = True
+        write(path, new_lines)
+        done += 1
+        if os.path.exists(path + ".bak"):
+            print(f"  changed (backup saved as {os.path.basename(path)}.bak)")
+        else:
+            print("  created")
+
+    print(f"\nDone. {done} file(s) changed.")
+    if problems:
+        print_problems(problems)
+        pause()
+        sys.exit(1)
+    print("All settings found and set. No problems.")
+    pause()
+
+
+if __name__ == "__main__":
+    main()
