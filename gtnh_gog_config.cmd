@@ -1,0 +1,507 @@
+<# : batch launcher - lets you double-click this file on Windows
+@echo off
+setlocal
+set "GOG_SELF=%~f0"
+set "GOG_DIR=%~dp0"
+set "GOG_ARG=%~1"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Invoke-Expression ([System.IO.File]::ReadAllText($env:GOG_SELF))"
+endlocal
+goto :eof
+#>
+
+# =====================================================================
+#  GTNH Garden of Grind (GoG) config patcher - Windows version
+#  Made for GT New Horizons version 2.9.
+#  No Python needed: runs on the PowerShell built into Windows 10/11.
+#
+#  Usage: put this file in your GTNH instance folder (the one that
+#  contains .minecraft) and double-click it.
+#
+#  It first CHECKS every file and setting and shows what it found,
+#  without changing anything. Then it asks before changing each file.
+#  Each changed file is backed up as <name>.bak before editing.
+# =====================================================================
+
+$ErrorActionPreference = 'Stop'
+$CHANGED = [System.Collections.Generic.List[string]]::new()   # files changed so far
+
+function Show-Changed {
+    if ($CHANGED.Count -gt 0) {
+        Write-Host "  These files WERE already changed (each has a .bak backup):" -ForegroundColor Yellow
+        foreach ($c in $CHANGED) { Write-Host "    - $c" -ForegroundColor Yellow }
+    } else {
+        Write-Host "  No files were changed."
+    }
+}
+
+# Any unexpected error: show it and keep the window open instead of closing.
+trap {
+    Write-Host "`nUNEXPECTED ERROR: $($_.Exception.Message)" -ForegroundColor Red
+    Show-Changed
+    [void](Read-Host "`nPress Enter to close")
+    exit 1
+}
+
+function C($cat, $key, $val) { [pscustomobject]@{ Cat = $cat; Key = $key; Val = $val } }
+
+# file -> list of (category, key, value)
+$CHANGES = [ordered]@{
+    'GregTech/WorldGeneration.cfg' = @(
+        (C 'endasteroids' 'B:generateEndAsteroids' 'false')
+    )
+    'hodgepodge.cfg' = @(
+        (C 'tweaks' 'B:disableChunkTerrainGeneration' 'true'),
+        (C 'tweaks' 'B:disableWorldTypeChunkPopulation' 'true'),
+        (C 'tweaks' 'B:disableModdedChunkPopulation' 'false')
+    )
+    'Natura.cfg' = @(
+        (C 'disabler' 'B:"Generate Ash Clouds"' 'false'),
+        (C 'disabler' 'B:"Generate Dark Clouds"' 'false'),
+        (C 'disabler' 'B:"Generate Overworld Clouds"' 'false'),
+        (C 'disabler' 'B:"Generate Sulfur Clouds"' 'false'),
+        (C 'disabler' 'B:"Generate Thornvines"' 'false')
+    )
+    'Thaumcraft.cfg' = @(
+        (C 'world_generation' 'B:generate_aura_nodes' 'false'),
+        (C 'world_generation' 'B:generate_structures' 'false')
+    )
+    'TinkersConstruct.cfg' = @(
+        (C 'dimblacklist' 'B:slimeIslGenDim0' 'false')
+    )
+    'witchery.cfg' = @(
+        (C 'general' 'B:GenerateCovens' 'false'),
+        (C 'general' 'B:GenerateHobgoblinHuts' 'false'),
+        (C 'general' 'B:GenerateShacks' 'false'),
+        (C 'general' 'B:GenerateWickerMen' 'false'),
+        (C 'general' 'B:GenerateWitchHuts' 'false'),
+        (C 'general' 'B:GenerateApothecaries' 'true')   # keep TRUE (clay trade)
+    )
+}
+
+# Files where a missing line may be ADDED (the guide says to add these).
+# Everywhere else the mod writes every setting on first launch, so a missing
+# line means the name is wrong for your version: we warn instead of adding.
+$ALLOW_ADD = @('hodgepodge.cfg')
+
+# ---- Optional: turn off GregTech pollution (asked at start) ----
+$POLLUTION_CFG = 'GregTech/Pollution.cfg'
+$POLLUTION_CHANGES = @( (C 'pollution' 'B:"Activate Pollution"' 'false') )
+
+# ---- Optional: ServerUtilities claiming / chunk loading (asked at start) ----
+# Ranks MUST be enabled, otherwise ranks.txt is ignored.
+# Both files live in .minecraft/serverutilities/, NOT in the config folder.
+$SU_CFG = '../serverutilities/serverutilities.cfg'
+$SU_CFG_CHANGES = @(
+    (C 'ranks' 'B:enabled' 'true'),
+    (C 'world' 'B:chunk_claiming' 'true'),
+    (C 'world' 'B:chunk_loading' 'true')
+)
+$RANKS_FILE = '../serverutilities/server/ranks.txt'
+$DEFAULT_CHUNKS = 5000
+$MAX_CHUNKS = 30000   # hard limit in ServerUtilities
+
+function Get-RanksChanges($claim, $load) {
+    $list = @()
+    foreach ($r in @('player', 'vip', 'admin')) {
+        $list += (C $r 'serverutilities.claims.max_chunks' "$claim")
+        $list += (C $r 'serverutilities.chunkloader.max_chunks' "$load")
+        $list += (C $r 'serverutilities.chunkloader.load_offline' 'true')
+    }
+    return ,$list
+}
+
+function Get-RanksTemplate($claim, $load) {
+    return @"
+// For more info visit https://github.com/GTNewHorizons/ServerUtilities
+
+[player]
+default_player_rank: true
+power: 1
+serverutilities.claims.max_chunks: $claim
+serverutilities.chunkloader.max_chunks: $load
+serverutilities.chunkloader.load_offline: true
+serverutilities.homes.max: 1
+serverutilities.homes.warmup: 5s
+serverutilities.homes.cooldown: 5s
+serverutilities.homes.cross_dim: false
+
+[vip]
+power: 20
+serverutilities.chat.name_format: <&bVIP {name}&r>
+serverutilities.claims.max_chunks: $claim
+serverutilities.chunkloader.max_chunks: $load
+serverutilities.chunkloader.load_offline: true
+serverutilities.homes.max: 1
+serverutilities.homes.warmup: 0s
+serverutilities.homes.cooldown: 1s
+serverutilities.homes.cross_dim: false
+
+[admin]
+default_op_rank: true
+power: 100
+serverutilities.chat.name_format: <&2{name}&r>
+serverutilities.claims.max_chunks: $claim
+serverutilities.chunkloader.max_chunks: $load
+serverutilities.chunkloader.load_offline: true
+serverutilities.claims.bypass_limits: true
+serverutilities.homes.max: 1
+serverutilities.homes.warmup: 0s
+serverutilities.homes.cooldown: 0s
+serverutilities.homes.cross_dim: false
+"@
+}
+
+$OPEN_RE  = '^\s*(?:"([^"]+)"|([^\s{]+))\s*\{\s*$'
+$CLOSE_RE = '^\s*\}\s*$'
+
+function Read-Lines($path) {
+    $text = [System.IO.File]::ReadAllText($path)
+    $lines = [System.Collections.Generic.List[string]]::new()
+    if ($text.Length -eq 0) { return ,$lines }
+    foreach ($l in ($text -split "`r?`n")) { $lines.Add($l) }
+    if ($text.EndsWith("`n")) { $lines.RemoveAt($lines.Count - 1) }
+    return ,$lines
+}
+
+function Resolve-Rel($root, $rel) {
+    $p = $root
+    foreach ($part in ($rel -split '/')) { $p = Join-Path $p $part }
+    return [System.IO.Path]::GetFullPath($p)
+}
+
+function New-Item4($status, $cat, $key, $val, $detail) {
+    [pscustomobject]@{ Status = $status; Cat = $cat; Key = $key; Val = $val; Detail = $detail }
+}
+
+function Build-NewLines($lines, $replace, $insert) {
+    $out = [System.Collections.Generic.List[string]]::new()
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($insert.ContainsKey($i)) { foreach ($x in $insert[$i]) { $out.Add($x) } }
+        if ($replace.ContainsKey($i)) { $out.Add($replace[$i]) } else { $out.Add($lines[$i]) }
+    }
+    if ($insert.ContainsKey($lines.Count)) { foreach ($x in $insert[$lines.Count]) { $out.Add($x) } }
+    return ,$out
+}
+
+# Work out what needs changing in a Forge .cfg without touching the file.
+function Get-Plan($path, $changes, $allowAdd) {
+    $lines = Read-Lines $path
+    $pending = [System.Collections.Generic.List[object]]::new()
+    foreach ($c in $changes) { $pending.Add($c) }
+    $items = [System.Collections.Generic.List[object]]::new()
+    $replace = @{}
+    $insert = @{}
+    $stack = [System.Collections.Generic.List[string]]::new()
+
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        $line = $lines[$i]
+        $m = [regex]::Match($line, $OPEN_RE)
+        if ($m.Success) {
+            $name = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }
+            $stack.Add($name.ToLower())
+        }
+        elseif (($line -match $CLOSE_RE) -and $stack.Count -gt 0) {
+            $cat = $stack[$stack.Count - 1]
+            $stack.RemoveAt($stack.Count - 1)
+            $missing = @($pending | Where-Object { $_.Cat.ToLower() -eq $cat })
+            if ($missing.Count -gt 0) {
+                foreach ($c in $missing) { [void]$pending.Remove($c) }
+                if ($allowAdd) {
+                    $indent = ([regex]::Match($line, '^(\s*)')).Groups[1].Value + '    '
+                    $insert[$i] = @($missing | ForEach-Object { "$indent$($_.Key)=$($_.Val)" })
+                    foreach ($c in $missing) {
+                        $items.Add((New-Item4 'ADD' $c.Cat $c.Key $c.Val "line not in file, will be added at line $($i + 1)"))
+                    }
+                } else {
+                    foreach ($c in $missing) {
+                        $items.Add((New-Item4 'NOCAT' $c.Cat $c.Key $c.Val "line not found in [$($c.Cat)] - NOT added; check the setting name for your GTNH version"))
+                    }
+                }
+            }
+        }
+        elseif ($line.Contains('=') -and $stack.Count -gt 0) {
+            $cat = $stack[$stack.Count - 1]
+            $idx = $line.IndexOf('=')
+            $key = $line.Substring(0, $idx)
+            $val = $line.Substring($idx + 1)
+            foreach ($c in @($pending)) {
+                if ($c.Cat.ToLower() -eq $cat -and $key.Trim() -eq $c.Key) {
+                    if ($val.Trim() -eq $c.Val) {
+                        $items.Add((New-Item4 'OK' $c.Cat $c.Key $c.Val "already $($c.Val) (line $($i + 1))"))
+                    } else {
+                        $indent = ([regex]::Match($line, '^(\s*)')).Groups[1].Value
+                        $replace[$i] = "$indent$($key.Trim())=$($c.Val)"
+                        $items.Add((New-Item4 'CHANGE' $c.Cat $c.Key $c.Val "$($val.Trim()) -> $($c.Val) (line $($i + 1))"))
+                    }
+                    [void]$pending.Remove($c)
+                    break
+                }
+            }
+        }
+    }
+    foreach ($c in $pending) {
+        $items.Add((New-Item4 'NOCAT' $c.Cat $c.Key $c.Val "section '$($c.Cat)' not found - set $($c.Key)=$($c.Val) manually"))
+    }
+    [pscustomobject]@{ NewLines = (Build-NewLines $lines $replace $insert); Items = $items }
+}
+
+# Same idea for ranks.txt ([rank] headers, 'key: value' lines).
+function Get-RanksPlan($path, $changes) {
+    $lines = Read-Lines $path
+    $pending = [System.Collections.Generic.List[object]]::new()
+    foreach ($c in $changes) { $pending.Add($c) }
+    $items = [System.Collections.Generic.List[object]]::new()
+    $replace = @{}
+    $insert = @{}
+    $rank = $null
+    $lastContent = @{}
+
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        $s = $lines[$i].Trim()
+        $m = [regex]::Match($s, '^\[([^\]]+)\]$')
+        if ($m.Success) { $rank = $m.Groups[1].Value.Trim().ToLower(); $lastContent[$rank] = $i; continue }
+        if ($s -eq '' -or $s.StartsWith('//') -or $null -eq $rank) { continue }
+        $lastContent[$rank] = $i
+        $idx = $s.IndexOf(':')
+        if ($idx -lt 0) { continue }
+        $key = $s.Substring(0, $idx).Trim()
+        $val = $s.Substring($idx + 1).Trim()
+        foreach ($c in @($pending)) {
+            if ($c.Cat -eq $rank -and $key -eq $c.Key) {
+                if ($val -eq $c.Val) {
+                    $items.Add((New-Item4 'OK' $rank $c.Key $c.Val "already $($c.Val) (line $($i + 1))"))
+                } else {
+                    $replace[$i] = "$($key): $($c.Val)"
+                    $items.Add((New-Item4 'CHANGE' $rank $c.Key $c.Val "$val -> $($c.Val) (line $($i + 1))"))
+                }
+                [void]$pending.Remove($c)
+                break
+            }
+        }
+    }
+    foreach ($r in @($pending | ForEach-Object { $_.Cat } | Select-Object -Unique)) {
+        $left = @($pending | Where-Object { $_.Cat -eq $r })
+        if (-not $lastContent.ContainsKey($r)) {
+            foreach ($c in $left) { $items.Add((New-Item4 'NOCAT' $r $c.Key $c.Val "rank [$r] not found - add $($c.Key): $($c.Val) manually")) }
+            continue
+        }
+        $at = $lastContent[$r] + 1
+        if (-not $insert.ContainsKey($at)) { $insert[$at] = @() }
+        foreach ($c in $left) {
+            $insert[$at] += "$($c.Key): $($c.Val)"
+            $items.Add((New-Item4 'ADD' $r $c.Key $c.Val "line not in file, will be added at line $($at + 1)"))
+        }
+    }
+    [pscustomobject]@{ NewLines = (Build-NewLines $lines $replace $insert); Items = $items }
+}
+
+function Write-Cfg($path, $newLines) {
+    $eol = "`r`n"
+    if (Test-Path -LiteralPath $path) {
+        $raw = [System.IO.File]::ReadAllText($path)
+        if (-not $raw.Contains("`r`n")) { $eol = "`n" }   # keep the file's own line endings
+        Copy-Item -LiteralPath $path -Destination "$path.bak" -Force
+    } else {
+        [void](New-Item -ItemType Directory -Force -Path (Split-Path $path -Parent))
+    }
+    $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::WriteAllText($path, (($newLines -join $eol) + $eol), $utf8NoBom)
+}
+
+function Find-ConfigDir {
+    $bases = @()
+    if ($env:GOG_DIR) { $bases += $env:GOG_DIR }
+    $bases += (Get-Location).Path
+    foreach ($b in $bases) {
+        foreach ($sub in @('.minecraft/config', 'minecraft/config', 'config', '')) {
+            $cand = if ($sub) { Resolve-Rel $b $sub } else { [System.IO.Path]::GetFullPath($b) }
+            if ((Test-Path -LiteralPath (Join-Path $cand 'hodgepodge.cfg') -PathType Leaf) -or
+                (Test-Path -LiteralPath (Join-Path $cand 'GregTech') -PathType Container)) {
+                return $cand
+            }
+        }
+    }
+    return $null
+}
+
+function Ask($prompt, $options) {
+    while ($true) {
+        $ans = Read-Host $prompt
+        if ($null -eq $ans) { return 'q' }
+        $ans = $ans.Trim().ToLower()
+        if ($options -contains $ans) { return $ans }
+        Write-Host "  Please type one of: $($options -join ', ')"
+    }
+}
+
+function Ask-Number($prompt, $default) {
+    while ($true) {
+        $ans = Read-Host "$prompt [$default]"
+        if ($null -eq $ans -or $ans.Trim() -eq '') { return $default }
+        $n = 0
+        if ($ans.Trim() -match '^\d+$' -and [int]::TryParse($ans.Trim(), [ref]$n) -and $n -le $MAX_CHUNKS) { return $n }
+        Write-Host "  Please enter a whole number from 0 to $MAX_CHUNKS."
+    }
+}
+
+function Pause-End { [void](Read-Host "`nPress Enter to close") }
+
+$TAGS = @{ OK = '  OK      '; CHANGE = '  CHANGE  '; ADD = '  ADD     '; NOCAT = '  !!      ' }
+
+function Show-Items($items) {
+    foreach ($it in $items) {
+        $color = switch ($it.Status) { 'OK' { 'Green' } 'CHANGE' { 'Yellow' } 'ADD' { 'Cyan' } default { 'Red' } }
+        Write-Host "$($TAGS[$it.Status])[$($it.Cat)] $($it.Key): $($it.Detail)" -ForegroundColor $color
+    }
+}
+
+function Show-Problems($problems) {
+    $bar = '!' * 70
+    Write-Host $bar -ForegroundColor Red
+    Write-Host "  ERROR: $($problems.Count) thing(s) were NOT found and were NOT changed:" -ForegroundColor Red
+    Write-Host $bar -ForegroundColor Red
+    foreach ($p in $problems) { Write-Host "  - $p" -ForegroundColor Red }
+    Write-Host $bar -ForegroundColor Red
+    Write-Host "  Fix these by hand, or launch the instance once and run this again.`n"
+}
+
+# ============================== main ==============================
+$root = if ($env:GOG_ARG) { $env:GOG_ARG } else { Find-ConfigDir }
+if (-not $root -or -not (Test-Path -LiteralPath $root -PathType Container)) {
+    Write-Host "Couldn't find the config folder. Put this file in your GTNH"
+    Write-Host "instance folder (the one containing .minecraft) and run it again."
+    Pause-End
+    exit 1
+}
+Write-Host "Using config folder: $root`n"
+Write-Host "This sets up Garden of Grind (GoG) world generation."
+Write-Host "Made for GTNH version 2.9. Other versions may use different setting names.`n"
+Write-Host "IMPORTANT: Minecraft / the server must be CLOSED while you run this." -ForegroundColor Yellow
+Write-Host "If it is running, it can save its old settings over these files when it exits.`n" -ForegroundColor Yellow
+
+$targets = [ordered]@{}
+foreach ($k in $CHANGES.Keys) { $targets[$k] = $CHANGES[$k] }
+if ((Ask 'Turn OFF GregTech pollution? [y/n]' @('y', 'n')) -eq 'y') { $targets[$POLLUTION_CFG] = $POLLUTION_CHANGES }
+$su = (Ask 'Also set up ServerUtilities chunk claiming and chunk loading? [y/n]' @('y', 'n')) -eq 'y'
+if ($su) {
+    $claim = Ask-Number '  How many chunks can each player CLAIM?' $DEFAULT_CHUNKS
+    $load  = Ask-Number '  How many chunks can each player CHUNK LOAD?' $DEFAULT_CHUNKS
+    $targets[$SU_CFG] = $SU_CFG_CHANGES
+}
+Write-Host ''
+
+# 1) Check everything first. Nothing is changed in this step.
+Write-Host "=== Checking files (nothing is changed yet) ===`n"
+$todo = [System.Collections.Generic.List[object]]::new()
+$problems = [System.Collections.Generic.List[string]]::new()
+$foundAny = 0
+foreach ($relKey in $targets.Keys) {
+    $path = Resolve-Rel $root $relKey
+    $rel = $relKey.Replace('../', '')
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        Write-Host "[MISSING FILE] $rel" -ForegroundColor Red
+        Write-Host "  !!      file not found - launch the instance once to generate it`n" -ForegroundColor Red
+        $problems.Add("$($rel): FILE NOT FOUND - launch the instance once to generate it")
+        continue
+    }
+    $plan = Get-Plan $path $targets[$relKey] ($ALLOW_ADD -contains $rel)
+    $foundAny++
+    Write-Host "[found] $rel"
+    Show-Items $plan.Items
+    foreach ($it in $plan.Items) { if ($it.Status -eq 'NOCAT') { $problems.Add("$($rel): $($it.Key) - $($it.Detail)") } }
+    Write-Host ''
+    $n = @($plan.Items | Where-Object { $_.Status -eq 'CHANGE' -or $_.Status -eq 'ADD' }).Count
+    if ($n -gt 0) { $todo.Add([pscustomobject]@{ Rel = $rel; Path = $path; NewLines = $plan.NewLines; Count = $n }) }
+}
+
+# ServerUtilities ranks.txt (outside the config folder)
+if ($su) {
+    $rel = 'serverutilities/server/ranks.txt'
+    $path = Resolve-Rel $root $RANKS_FILE
+    if (Test-Path -LiteralPath $path -PathType Leaf) {
+        $plan = Get-RanksPlan $path (Get-RanksChanges $claim $load)
+        $foundAny++
+        Write-Host "[found] $rel"
+        Show-Items $plan.Items
+        foreach ($it in $plan.Items) { if ($it.Status -eq 'NOCAT') { $problems.Add("$($rel): $($it.Detail)") } }
+        $n = @($plan.Items | Where-Object { $_.Status -eq 'CHANGE' -or $_.Status -eq 'ADD' }).Count
+        if ($n -gt 0) { $todo.Add([pscustomobject]@{ Rel = $rel; Path = $path; NewLines = $plan.NewLines; Count = $n }) }
+    } else {
+        Write-Host "[MISSING FILE] $rel" -ForegroundColor Yellow
+        Write-Host "  CREATE  will be created with $claim claimed / $load loaded chunks per player" -ForegroundColor Cyan
+        $todo.Add([pscustomobject]@{ Rel = $rel; Path = $path; NewLines = ((Get-RanksTemplate $claim $load) -split "`r?`n"); Count = 1 })
+    }
+    Write-Host ''
+}
+
+if ($problems.Count -gt 0) {
+    Show-Problems $problems
+    if ($foundAny -eq 0) {
+        Write-Host "NOTHING was found. Either this is the wrong folder, or the instance"
+        Write-Host "has never been launched. Nothing was changed."
+        Pause-End
+        exit 1
+    }
+    if ($todo.Count -gt 0) {
+        Write-Host "What do you want to do?"
+        Write-Host "  c = continue and fix only what WAS found"
+        Write-Host "  q = quit now, change NOTHING"
+        if (@('q', 'n') -contains (Ask '[c/q]' @('c', 'q', 'y', 'n'))) {
+            Write-Host "Quit. Nothing was changed."
+            Pause-End
+            exit 1
+        }
+    }
+    Write-Host ''
+}
+
+if ($todo.Count -eq 0) {
+    if ($problems.Count -gt 0) {
+        Write-Host "Nothing else to change, but the problems above still need fixing."
+        Pause-End
+        exit 1
+    }
+    Write-Host "Nothing to change - everything is already set correctly." -ForegroundColor Green
+    Pause-End
+    exit 0
+}
+
+# 2) Ask before changing each file.
+Write-Host "=== Apply changes ==="
+Write-Host "For each file: y = change it, n = skip it, a = change all remaining, q = quit`n"
+$applyAll = $false
+$done = 0
+foreach ($t in $todo) {
+    $exists = Test-Path -LiteralPath $t.Path -PathType Leaf
+    $verb = if ($exists) { "Apply $($t.Count) change(s) to" } else { 'Create' }
+    if (-not $applyAll) {
+        $ans = Ask "$verb $($t.Rel)? [y/n/a/q]" @('y', 'n', 'a', 'q')
+        if ($ans -eq 'q') { Write-Host '  stopped - remaining files left untouched'; break }
+        if ($ans -eq 'n') { Write-Host '  skipped'; continue }
+        if ($ans -eq 'a') { $applyAll = $true }
+    }
+    try {
+        Write-Cfg $t.Path $t.NewLines
+    } catch {
+        Write-Host "`n  ERROR: could not write $($t.Rel): $($_.Exception.Message)" -ForegroundColor Red
+        Write-Host "  (Is the file open in another program, read-only, or is Minecraft running?)" -ForegroundColor Red
+        Show-Changed
+        Write-Host "  Remaining files were left untouched."
+        Pause-End
+        exit 1
+    }
+    $CHANGED.Add($t.Rel)
+    $done++
+    if ($exists) { Write-Host "  changed $($t.Rel) (backup saved as $(Split-Path $t.Path -Leaf).bak)" -ForegroundColor Green }
+    else { Write-Host "  created $($t.Rel)" -ForegroundColor Green }
+}
+
+Write-Host "`nDone. $done file(s) changed."
+if ($problems.Count -gt 0) {
+    Show-Problems $problems
+    Pause-End
+    exit 1
+}
+Write-Host 'All settings found and set. No problems.' -ForegroundColor Green
+Pause-End
+exit 0
