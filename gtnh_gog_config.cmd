@@ -92,6 +92,15 @@ $ALLOW_ADD = @('hodgepodge.cfg')
 $POLLUTION_CFG = 'GregTech/Pollution.cfg'
 $POLLUTION_CHANGES = @( (C 'pollution' 'B:"Activate Pollution"' 'false') )
 
+# ---- Optional: Thaumcraft research, hard or easy (asked at start) ----
+# hard = every research is solved at the research table (the GTNH default),
+# easy = research is bought directly with research points.
+$RESEARCH_CFG = 'Thaumcraft.cfg'
+$RESEARCH_CHANGES = @{
+    hard = @( (C 'research' 'I:research_difficulty' '1') )
+    easy = @( (C 'research' 'I:research_difficulty' '-1') )
+}
+
 # ---- Optional: ServerUtilities claiming / chunk loading (asked at start) ----
 # Ranks MUST be enabled, otherwise ranks.txt is ignored.
 # Both files live in .minecraft/serverutilities/, NOT in the config folder.
@@ -369,11 +378,24 @@ function Find-ConfigDir {
     return $null
 }
 
+# The research difficulty set right now: hard, easy or '' (something else).
+function Get-Research($root) {
+    $path = Resolve-Rel $root $RESEARCH_CFG
+    if (Test-Path -LiteralPath $path -PathType Leaf) {
+        foreach ($r in 'hard', 'easy') {
+            if (@((Get-Plan $path $RESEARCH_CHANGES[$r] $false).Items)[0].Status -eq 'OK') { return $r }
+        }
+    }
+    return ''
+}
+
 # Check every file without changing anything. State is found, missing or create.
-function Get-Check($root, $pollution, $su, $claim, $load) {
+# $research is hard, easy or '' (leave it as it is).
+function Get-Check($root, $pollution, $research, $su, $claim, $load) {
     $targets = [ordered]@{}
     foreach ($k in $CHANGES.Keys) { $targets[$k] = $CHANGES[$k] }
     if ($pollution) { $targets[$POLLUTION_CFG] = $POLLUTION_CHANGES }
+    if ($research) { $targets[$RESEARCH_CFG] = @($targets[$RESEARCH_CFG]) + $RESEARCH_CHANGES[$research] }
     if ($su) { $targets[$SU_CFG] = $SU_CFG_CHANGES }
 
     $files = [System.Collections.Generic.List[object]]::new()
@@ -598,6 +620,15 @@ $XAML = @'
       <TextBlock Text="Limits add up across a team. Thousands of loaded chunks can slow the game down."
                  FontSize="12" Foreground="#555555" TextWrapping="Wrap" Margin="0,6,0,0"/>
     </StackPanel>
+    <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
+      <TextBlock Text="Thaumcraft research:" VerticalAlignment="Center"/>
+      <RadioButton Name="RadHard" GroupName="Research" Content="_Hard" Margin="14,0,0,0" VerticalContentAlignment="Center"
+                   AutomationProperties.Name="Thaumcraft research: hard"/>
+      <RadioButton Name="RadEasy" GroupName="Research" Content="_Easy" Margin="18,0,0,0" VerticalContentAlignment="Center"
+                   AutomationProperties.Name="Thaumcraft research: easy"/>
+    </StackPanel>
+    <TextBlock Text="Hard: solve it at the research table (GTNH default). Easy: buy it with research points."
+               FontSize="12" Foreground="#555555" TextWrapping="Wrap" Margin="0,4,0,0"/>
     <Expander Name="ExpDetails" Header="Show every change" Margin="0,14,0,0">
       <TextBox Name="TxtDetails" IsReadOnly="True" Height="170" Margin="0,8,0,0" Padding="6" FontFamily="Consolas" FontSize="12"
                VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" AutomationProperties.Name="Every change"/>
@@ -673,7 +704,15 @@ function Update-Window {
         return
     }
     try {
-        $check = Get-Check $root ([bool]$ui.ChkPollution.IsChecked) $su $claim $load
+        # For a newly chosen folder, start with the research setting it has now.
+        if ($ui.ResearchFor -ne $root) {
+            $now = Get-Research $root
+            $ui.RadHard.IsChecked = $now -eq 'hard'
+            $ui.RadEasy.IsChecked = $now -eq 'easy'
+            $ui.ResearchFor = $root
+        }
+        $research = if ($ui.RadEasy.IsChecked) { 'easy' } elseif ($ui.RadHard.IsChecked) { 'hard' } else { '' }
+        $check = Get-Check $root ([bool]$ui.ChkPollution.IsChecked) $research $su $claim $load
     } catch {
         Set-Status 'bad' "Couldn't read the configs" $_.Exception.GetBaseException().Message
         return
@@ -766,9 +805,9 @@ function Invoke-Safely($action) {
 function New-PatcherWindow {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
     $win = [Windows.Markup.XamlReader]::Parse($XAML)
-    $u = @{ Win = $win; Root = $null; Timer = [Windows.Threading.DispatcherTimer]::new() }
+    $u = @{ Win = $win; Root = $null; ResearchFor = $null; Timer = [Windows.Threading.DispatcherTimer]::new() }
     foreach ($n in 'BtnFolder', 'TxtFolder', 'BoxStatus', 'TxtStatus', 'TxtHint', 'ChkPollution', 'ChkClaims', 'RowClaims',
-                   'TxtClaim', 'TxtLoad', 'TxtDetails', 'BtnUndo', 'BtnApply') { $u[$n] = $win.FindName($n) }
+                   'RadHard', 'RadEasy', 'TxtClaim', 'TxtLoad', 'TxtDetails', 'BtnUndo', 'BtnApply') { $u[$n] = $win.FindName($n) }
     $start = if ($env:GOG_ARG) { $env:GOG_ARG } else { Find-ConfigDir }
     $u.TxtFolder.Text = "$start"
     $u.TxtClaim.Text = "$DEFAULT_CHUNKS"
@@ -780,7 +819,7 @@ function New-PatcherWindow {
     foreach ($n in 'TxtFolder', 'TxtClaim', 'TxtLoad') {
         $u[$n].Add_TextChanged({ $ui.BtnApply.IsEnabled = $false; $ui.Timer.Stop(); $ui.Timer.Start() })
     }
-    foreach ($n in 'ChkPollution', 'ChkClaims') { $u[$n].Add_Click({ Invoke-Safely { Update-Window } }) }
+    foreach ($n in 'ChkPollution', 'ChkClaims', 'RadHard', 'RadEasy') { $u[$n].Add_Click({ Invoke-Safely { Update-Window } }) }
     # Opening the list makes the window taller: move it up if it no longer fits.
     $win.Add_SizeChanged({
         $area = [Windows.SystemParameters]::WorkArea
@@ -828,6 +867,8 @@ Write-Host "IMPORTANT: Minecraft / the server must be CLOSED while you run this.
 Write-Host "If it is running, it can save its old settings over these files when it exits.`n" -ForegroundColor Yellow
 
 $pollution = (Ask 'Turn OFF GregTech pollution? [y/n]' @('y', 'n')) -eq 'y'
+Write-Host 'Thaumcraft research: h = hard (GTNH default), e = easy (buy it with research points), k = keep as it is'
+$research = @{ h = 'hard'; e = 'easy'; k = '' }[(Ask 'Thaumcraft research? [h/e/k]' @('h', 'e', 'k'))]
 $su = (Ask 'Also set up ServerUtilities chunk claiming and chunk loading? [y/n]' @('y', 'n')) -eq 'y'
 $claim = $load = $DEFAULT_CHUNKS
 if ($su) {
@@ -838,7 +879,7 @@ Write-Host ''
 
 # 1) Check everything first. Nothing is changed in this step.
 Write-Host "=== Checking files (nothing is changed yet) ===`n"
-$check = Get-Check $root $pollution $su $claim $load
+$check = Get-Check $root $pollution $research $su $claim $load
 foreach ($f in $check.Files) {
     if ($f.State -eq 'missing') {
         Write-Host "[MISSING FILE] $($f.Rel)" -ForegroundColor Red

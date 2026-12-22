@@ -2,7 +2,7 @@
 
 > **Made for GTNH 2.9.** On other versions, settings with different names are reported as not found instead of changed.
 
-Applies the Garden of Grind world-generation config changes to a GT New Horizons instance. It can also turn off pollution and set ServerUtilities claim and chunk-load limits.
+Applies the Garden of Grind world-generation config changes to a GT New Horizons instance. It can also turn off pollution, switch Thaumcraft research between hard and easy, and set ServerUtilities claim and chunk-load limits.
 
 ## Usage
 
@@ -29,7 +29,7 @@ If it can't find your configs, run `python gtnh_gog_config.py "path\to\.minecraf
 
 ## How it works
 
-1. **Asks** whether to turn off pollution and set up ServerUtilities claiming (default 5000 claimed and 5000 loaded chunks per player, max 30000).
+1. **Asks** whether to turn off pollution, whether Thaumcraft research should be hard or easy, and whether to set up ServerUtilities claiming (default 5000 claimed and 5000 loaded chunks per player, max 30000).
 2. **Checks** every file and setting without changing anything. If something is missing, it lists it and lets you quit with no changes.
 3. **Changes nothing until you say so**: you click Apply in the window, or confirm each file in the text version. It saves a `.bak` backup of every file it changes. Running it again never overwrites an earlier backup: later ones get the date and time in the name, like `Natura.cfg.20260131-184500.bak`.
 
@@ -48,6 +48,7 @@ If a file can't be written (locked, read-only, or the game is running), it stops
 | `config/TinkersConstruct.cfg` | `slimeIslGenDim0=false` |
 | `config/witchery.cfg` | Covens, Hobgoblin Huts, Shacks, Wicker Men and Witch Huts off. **Apothecaries stay on** for the clay trade. |
 | `config/GregTech/Pollution.cfg` *(optional)* | `"Activate Pollution"=false` |
+| `config/Thaumcraft.cfg` *(optional)* | `research_difficulty`: `1` for hard (solve it at the research table, the GTNH default) or `-1` for easy (buy it with research points). Left alone unless you pick the other one. |
 | `serverutilities/serverutilities.cfg` *(optional)* | Ranks, chunk claiming and chunk loading on |
 | `serverutilities/server/ranks.txt` *(optional)* | Claim and chunk-load limits for the `player`, `vip` and `admin` ranks |
 

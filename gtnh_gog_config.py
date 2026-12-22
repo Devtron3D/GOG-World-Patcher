@@ -63,6 +63,15 @@ POLLUTION_CHANGES = [
     ("pollution", 'B:"Activate Pollution"', "false"),
 ]
 
+# ---- Optional: Thaumcraft research, hard or easy (asked at start) ----
+# h = hard: every research is solved at the research table (the GTNH default).
+# e = easy: research is bought directly with research points.
+RESEARCH_CFG = "Thaumcraft.cfg"
+RESEARCH_CHANGES = {
+    "h": [("research", "I:research_difficulty", "1")],
+    "e": [("research", "I:research_difficulty", "-1")],
+}
+
 # ---- Optional: ServerUtilities claiming / chunk loading (asked at start) ----
 # ranks MUST be enabled, otherwise ranks.txt is ignored and players fall back
 # to the built-in limits (100 claimed / 50 loaded chunks).
@@ -397,6 +406,10 @@ def main():
     targets = dict(CHANGES)
     if ask("Turn OFF GregTech pollution? [y/n] ", ["y", "n"]) == "y":
         targets[POLLUTION_CFG] = POLLUTION_CHANGES
+    print("Thaumcraft research: h = hard (GTNH default), e = easy (buy it with research points), k = keep as it is")
+    research = ask("Thaumcraft research? [h/e/k] ", ["h", "e", "k"])
+    if research in RESEARCH_CHANGES:
+        targets[RESEARCH_CFG] = targets[RESEARCH_CFG] + RESEARCH_CHANGES[research]
     su = ask("Also set up ServerUtilities chunk claiming and chunk loading? [y/n] ", ["y", "n"]) == "y"
     if su:
         claim = ask_number("  How many chunks can each player CLAIM?", DEFAULT_CHUNKS)
