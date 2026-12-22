@@ -136,7 +136,7 @@ def ask_number(prompt, default):
             return default
         if not ans:
             return default
-        if ans.isdigit() and 0 <= int(ans) <= MAX_CHUNKS:
+        if ans.isdecimal() and 0 <= int(ans) <= MAX_CHUNKS:
             return int(ans)
         print(f"  Please enter a whole number from 0 to {MAX_CHUNKS}.")
 
@@ -171,14 +171,26 @@ def norm_key(k):
 ALLOW_ADD = {"hodgepodge.cfg"}
 
 
+# Settings are plain ASCII. latin-1 maps every byte to one character and back,
+# so any other text in the file (comments, colour codes) is kept byte for byte.
+ENCODING = "latin-1"
+
+
+def read_lines(path):
+    with open(path, encoding=ENCODING, newline="") as f:
+        lines = re.split(r"\r?\n", f.read())  # not splitlines(): it also splits on other characters
+    if lines[-1] == "":
+        lines.pop()
+    return lines
+
+
 def plan(path, changes, allow_add=False):
     """Work out what needs changing without touching the file.
 
     Returns (new_lines, items); items are (status, category, key, value, detail)
     with status OK, CHANGE, ADD or NOCAT.
     """
-    with open(path, encoding="utf-8") as f:
-        lines = f.read().splitlines()
+    lines = read_lines(path)
 
     pending = list(changes)
     items = []
@@ -235,8 +247,7 @@ def plan(path, changes, allow_add=False):
 
 def plan_ranks(path, changes):
     """Like plan(), but for ranks.txt ([rank] headers, 'key: value' lines)."""
-    with open(path, encoding="utf-8") as f:
-        lines = f.read().splitlines()
+    lines = read_lines(path)
 
     pending = {r: list(c) for r, c in changes.items()}
     items = []
@@ -258,14 +269,16 @@ def plan_ranks(path, changes):
         key, sep, val = s.partition(":")
         if not sep:
             continue
-        for k, v in pending.get(rank, []):
+        # Check repeated lines too: the game uses the last one.
+        for k, v in changes.get(rank, []):
             if key.strip().lower() == k.lower():
                 if val.strip().lower() == v:
                     items.append(("OK", rank, k, v, f"already {v} (line {i + 1})"))
                 else:
                     replace[i] = f"{key.strip()}: {v}"
                     items.append(("CHANGE", rank, k, v, f"{val.strip()} -> {v} (line {i + 1})"))
-                pending[rank].remove((k, v))
+                if (k, v) in pending[rank]:
+                    pending[rank].remove((k, v))
                 break
 
     for r, left in pending.items():
@@ -310,7 +323,7 @@ def write(path, new_lines):
         shutil.copy2(path, bak)
     else:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="") as f:
+    with open(path, "w", encoding=ENCODING, newline="") as f:
         f.write(eol.join(new_lines) + eol)
     return bak
 

@@ -155,8 +155,13 @@ serverutilities.homes.cross_dim: false
 $OPEN_RE  = '^\s*(?:"([^"]+)"|([^\s{]+))\s*\{\s*$'
 $CLOSE_RE = '^\s*\}\s*$'
 
+# Settings are plain ASCII. Latin-1 maps every byte to one character and back,
+# so any other text in the file (comments, colour codes) is kept byte for byte.
+$LATIN1 = [System.Text.Encoding]::GetEncoding(28591)
+function Read-Text($path) { return $LATIN1.GetString([System.IO.File]::ReadAllBytes($path)) }
+
 function Read-Lines($path) {
-    $text = [System.IO.File]::ReadAllText($path)
+    $text = Read-Text $path
     $lines = [System.Collections.Generic.List[string]]::new()
     if ($text.Length -eq 0) { return ,$lines }
     foreach ($l in ($text -split "`r?`n")) { $lines.Add($l) }
@@ -267,7 +272,8 @@ function Get-RanksPlan($path, $changes) {
         if ($idx -lt 0) { continue }
         $key = $s.Substring(0, $idx).Trim()
         $val = $s.Substring($idx + 1).Trim()
-        foreach ($c in @($pending)) {
+        # Check repeated lines too: the game uses the last one.
+        foreach ($c in $changes) {
             if ($c.Cat -eq $rank -and $key -eq $c.Key) {
                 if ($val -eq $c.Val) {
                     $items.Add((New-Item4 'OK' $rank $c.Key $c.Val "already $($c.Val) (line $($i + 1))"))
@@ -314,15 +320,14 @@ function Write-Cfg($path, $newLines) {
     $bak = $null
     $eol = "`r`n"
     if (Test-Path -LiteralPath $path) {
-        $raw = [System.IO.File]::ReadAllText($path)
+        $raw = Read-Text $path
         if (-not $raw.Contains("`r`n")) { $eol = "`n" }   # keep the file's own line endings
         $bak = Get-BackupPath $path
         Copy-Item -LiteralPath $path -Destination $bak
     } else {
         [void](New-Item -ItemType Directory -Force -Path (Split-Path $path -Parent))
     }
-    $utf8NoBom = New-Object System.Text.UTF8Encoding $false
-    [System.IO.File]::WriteAllText($path, (($newLines -join $eol) + $eol), $utf8NoBom)
+    [System.IO.File]::WriteAllBytes($path, $LATIN1.GetBytes(($newLines -join $eol) + $eol))
     return $bak
 }
 
