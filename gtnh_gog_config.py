@@ -12,12 +12,14 @@ Launch the instance at least once first so all configs exist.
 
 The script first CHECKS every file and setting and shows what it found,
 without changing anything. Then it asks before changing each file.
-Each changed file is backed up as <name>.bak before editing.
+Each changed file is backed up as <name>.bak before editing. An existing
+.bak is never overwritten: later backups get the date and time in the name.
 """
 import os
 import re
 import shutil
 import sys
+import time
 
 # file -> list of (category, key, value)
 CHANGES = {
@@ -134,7 +136,7 @@ def ask_number(prompt, default):
             return default
         if not ans:
             return default
-        if ans.isdigit() and 0 <= int(ans) <= MAX_CHUNKS:
+        if ans.isdecimal() and 0 <= int(ans) <= MAX_CHUNKS:
             return int(ans)
         print(f"  Please enter a whole number from 0 to {MAX_CHUNKS}.")
 
@@ -169,14 +171,26 @@ def norm_key(k):
 ALLOW_ADD = {"hodgepodge.cfg"}
 
 
+# Settings are plain ASCII. latin-1 maps every byte to one character and back,
+# so any other text in the file (comments, colour codes) is kept byte for byte.
+ENCODING = "latin-1"
+
+
+def read_lines(path):
+    with open(path, encoding=ENCODING, newline="") as f:
+        lines = re.split(r"\r?\n", f.read())  # not splitlines(): it also splits on other characters
+    if lines[-1] == "":
+        lines.pop()
+    return lines
+
+
 def plan(path, changes, allow_add=False):
     """Work out what needs changing without touching the file.
 
     Returns (new_lines, items); items are (status, category, key, value, detail)
     with status OK, CHANGE, ADD or NOCAT.
     """
-    with open(path, encoding="utf-8") as f:
-        lines = f.read().splitlines()
+    lines = read_lines(path)
 
     pending = list(changes)
     items = []
@@ -233,8 +247,7 @@ def plan(path, changes, allow_add=False):
 
 def plan_ranks(path, changes):
     """Like plan(), but for ranks.txt ([rank] headers, 'key: value' lines)."""
-    with open(path, encoding="utf-8") as f:
-        lines = f.read().splitlines()
+    lines = read_lines(path)
 
     pending = {r: list(c) for r, c in changes.items()}
     items = []
@@ -256,14 +269,16 @@ def plan_ranks(path, changes):
         key, sep, val = s.partition(":")
         if not sep:
             continue
-        for k, v in pending.get(rank, []):
+        # Check repeated lines too: the game uses the last one.
+        for k, v in changes.get(rank, []):
             if key.strip().lower() == k.lower():
                 if val.strip().lower() == v:
                     items.append(("OK", rank, k, v, f"already {v} (line {i + 1})"))
                 else:
                     replace[i] = f"{key.strip()}: {v}"
                     items.append(("CHANGE", rank, k, v, f"{val.strip()} -> {v} (line {i + 1})"))
-                pending[rank].remove((k, v))
+                if (k, v) in pending[rank]:
+                    pending[rank].remove((k, v))
                 break
 
     for r, left in pending.items():
@@ -286,16 +301,31 @@ def plan_ranks(path, changes):
     return new_lines, items
 
 
+def backup_path(path):
+    """First backup is <name>.bak; later ones never overwrite an earlier one."""
+    bak = path + ".bak"
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    n = 1
+    while os.path.lexists(bak):
+        bak = f"{path}.{stamp}{'' if n == 1 else f'-{n}'}.bak"
+        n += 1
+    return bak
+
+
 def write(path, new_lines):
+    """Write the file and return its backup's path (None if the file is new)."""
+    bak = None
     eol = "\r\n" if os.name == "nt" else "\n"
     if os.path.exists(path):
         with open(path, "rb") as f:
             eol = "\r\n" if b"\r\n" in f.read() else "\n"  # keep the file's own line endings
-        shutil.copy2(path, path + ".bak")
+        bak = backup_path(path)
+        shutil.copy2(path, bak)
     else:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="") as f:
+    with open(path, "w", encoding=ENCODING, newline="") as f:
         f.write(eol.join(new_lines) + eol)
+    return bak
 
 
 def find_config_dir():
@@ -329,6 +359,18 @@ def pause():
 
 
 TAGS = {"OK": "  OK      ", "CHANGE": "  CHANGE  ", "ADD": "  ADD     ", "NOCAT": "  !!      "}
+
+
+changed_files = []  # files changed so far, shown if something goes wrong
+
+
+def print_changed():
+    if changed_files:
+        print("  These files WERE already changed:")
+        for c in changed_files:
+            print(f"    - {c}")
+    else:
+        print("  No files were changed.")
 
 
 def print_problems(problems):
@@ -438,7 +480,6 @@ def main():
     print("=== Apply changes ===")
     print("For each file: y = change it, n = skip it, a = change all remaining, q = quit\n")
     apply_all = False
-    done = 0
     for rel, path, new_lines, items in todo:
         n = sum(1 for s, *_ in items if s in ("CHANGE", "ADD"))
         verb = "Create" if not os.path.exists(path) else f"Apply {n} change(s) to"
@@ -452,14 +493,23 @@ def main():
                 continue
             if ans == "a":
                 apply_all = True
-        write(path, new_lines)
-        done += 1
-        if os.path.exists(path + ".bak"):
-            print(f"  changed (backup saved as {os.path.basename(path)}.bak)")
+        try:
+            bak = write(path, new_lines)
+        except OSError as e:
+            print(f"\n  ERROR: could not write {rel}: {e}")
+            print("  (Is the file open in another program, read-only, or is Minecraft running?)")
+            print_changed()
+            print("  Remaining files were left untouched.")
+            pause()
+            sys.exit(1)
+        if bak:
+            changed_files.append(f"{rel} (backup: {os.path.basename(bak)})")
+            print(f"  changed (backup saved as {os.path.basename(bak)})")
         else:
+            changed_files.append(f"{rel} (newly created)")
             print("  created")
 
-    print(f"\nDone. {done} file(s) changed.")
+    print(f"\nDone. {len(changed_files)} file(s) changed.")
     if problems:
         print_problems(problems)
         pause()
@@ -469,4 +519,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as e:  # keep the window open instead of closing on an error
+        print(f"\nUNEXPECTED ERROR: {e}")
+        print_changed()
+        pause()
+        sys.exit(1)
