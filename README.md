@@ -1,6 +1,6 @@
 # GoG World Patcher
 
-Turns **Garden of Grind** (GoG), the skyblock-style challenge for [GT New Horizons](https://github.com/GTNewHorizons/GT-New-Horizons-Modpack), on or off with one click. Made for **GTNH 2.9**.
+Turns **Garden of Grind** (GoG), the skyblock-style challenge for [GT New Horizons](https://github.com/GTNewHorizons/GT-New-Horizons-Modpack), on or off with one click. Made for **GTNH 2.9.3**.
 
 <p><img src="docs/window.png" width="596" alt="The patcher window: pick Garden of Grind or normal GTNH, choose the extra options, then click Apply"></p>
 
