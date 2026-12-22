@@ -342,16 +342,24 @@ function Write-Cfg($path, $newLines) {
         $raw = Read-Text $path
         if (-not $raw.Contains("`r`n")) { $eol = "`n" }   # keep the file's own line endings
         $bak = Get-BackupPath $path
-        Copy-Item -LiteralPath $path -Destination $bak
     } else {
         [void](New-Item -ItemType Directory -Force -Path (Split-Path $path -Parent))
     }
     try {
+        if ($bak) { Copy-Item -LiteralPath $path -Destination $bak }
         [System.IO.File]::WriteAllBytes($path, $LATIN1.GetBytes(($newLines -join $eol) + $eol))
     } catch {
         $err = $_
-        # Nothing was written: the backup is just a copy, so don't leave it behind.
-        try { if ($bak -and (Get-Hash $path) -eq (Get-Hash $bak)) { Remove-Item -LiteralPath $bak -Force } } catch { }
+        # Restore the file and remove its unneeded backup. If that fails, keep
+        # the backup: it may be the only good copy.
+        try {
+            if ($bak) {
+                if ((Read-Text $path) -cne $raw) { [System.IO.File]::WriteAllBytes($path, $LATIN1.GetBytes($raw)) }
+                if (Test-Path -LiteralPath $bak) { Remove-Item -LiteralPath $bak -Force }
+            } elseif (Test-Path -LiteralPath $path) {
+                Remove-Item -LiteralPath $path -Force
+            }
+        } catch { }
         throw $err
     }
     return $bak
@@ -707,7 +715,7 @@ function Update-Window {
         return
     }
     $ui.Root = $root
-    $ui.BtnUndo.IsEnabled = $null -ne (Get-Undo $root)
+    $ui.BtnUndo.IsEnabled = (Read-Runs $root).Count -gt 0
 
     $claim = ConvertTo-Chunks $ui.TxtClaim.Text
     $load = ConvertTo-Chunks $ui.TxtLoad.Text
@@ -979,12 +987,14 @@ foreach ($t in $todo) {
     }
 }
 
+$skipped = $todo.Count - $done
 Write-Host "`nDone. $done file(s) changed."
+if ($skipped -gt 0) { Write-Host "$skipped file(s) were skipped and still have their old settings." -ForegroundColor Yellow }
 if ($problems.Count -gt 0) {
     Show-Problems $problems
     Pause-End
     exit 1
 }
-Write-Host 'All settings found and set. No problems.' -ForegroundColor Green
+if ($skipped -eq 0) { Write-Host 'All settings found and set. No problems.' -ForegroundColor Green }
 Pause-End
 exit 0

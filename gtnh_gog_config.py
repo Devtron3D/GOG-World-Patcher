@@ -6,7 +6,7 @@ Made for GT New Horizons version 2.9.
 Usage:
     Drop this file in your GTNH instance folder (the one containing .minecraft)
     and double-click it, or run:  python gtnh_gog_config.py
-    You can still pass a config path explicitly if you want.
+    You can also pass the instance, .minecraft or config folder as an argument.
 
 Launch the instance at least once first so all configs exist.
 
@@ -18,6 +18,7 @@ Each changed file is backed up as <name>.bak before editing. An existing
 import os
 import re
 import shutil
+import stat
 import sys
 import time
 
@@ -324,30 +325,60 @@ def backup_path(path):
 
 def write(path, new_lines):
     """Write the file and return its backup's path (None if the file is new)."""
-    bak = None
+    bak = original = None
     eol = "\r\n" if os.name == "nt" else "\n"
     if os.path.exists(path):
         with open(path, "rb") as f:
-            eol = "\r\n" if b"\r\n" in f.read() else "\n"  # keep the file's own line endings
+            original = f.read()
+        eol = "\r\n" if b"\r\n" in original else "\n"  # keep the file's own line endings
         bak = backup_path(path)
-        shutil.copy2(path, bak)
     else:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding=ENCODING, newline="") as f:
-        f.write(eol.join(new_lines) + eol)
+    try:
+        if bak:
+            shutil.copy2(path, bak)
+        with open(path, "w", encoding=ENCODING, newline="") as f:
+            f.write(eol.join(new_lines) + eol)
+    except BaseException:
+        put_back(path, original, bak)
+        raise
     return bak
+
+
+def put_back(path, original, bak):
+    """After a failed write: restore the file and remove its unneeded backup."""
+    try:
+        if original is None:
+            if os.path.exists(path):
+                os.remove(path)
+            return
+        with open(path, "rb") as f:
+            damaged = f.read() != original
+        if damaged:
+            with open(path, "wb") as f:
+                f.write(original)
+        if os.path.exists(bak):
+            os.chmod(bak, stat.S_IREAD | stat.S_IWRITE)  # Windows can't delete read-only files
+            os.remove(bak)
+    except OSError:
+        pass  # keep the backup: it may be the only good copy
+
+
+def resolve_config_dir(base):
+    """Accepts the instance folder, .minecraft or config itself. Returns the
+    config folder, or None if there are no GTNH configs there."""
+    for sub in (".minecraft/config", "minecraft/config", "config", ""):
+        cand = os.path.join(base, sub) if sub else base
+        if os.path.isfile(os.path.join(cand, "hodgepodge.cfg")) or \
+           os.path.isdir(os.path.join(cand, "GregTech")):
+            return cand
+    return None
 
 
 def find_config_dir():
     """Look for the config folder next to this script (GTNH instance root)."""
     here = os.path.dirname(os.path.abspath(__file__))
-    for base in (here, os.getcwd()):
-        for sub in (".minecraft/config", "minecraft/config", "config", ""):
-            cand = os.path.join(base, sub) if sub else base
-            if os.path.isfile(os.path.join(cand, "hodgepodge.cfg")) or \
-               os.path.isdir(os.path.join(cand, "GregTech")):
-                return cand
-    return None
+    return resolve_config_dir(here) or resolve_config_dir(os.getcwd())
 
 
 def ask(prompt, options):
@@ -394,7 +425,10 @@ def print_problems(problems):
 
 
 def main():
-    root = sys.argv[1] if len(sys.argv) > 1 else find_config_dir()
+    if len(sys.argv) > 1:
+        root = resolve_config_dir(sys.argv[1]) or sys.argv[1]
+    else:
+        root = find_config_dir()
     if not root or not os.path.isdir(root):
         print("Couldn't find the config folder. Put this script in your GTNH")
         print("instance folder (the one containing .minecraft) and run it again.")
@@ -404,6 +438,8 @@ def main():
 
     print("This turns Garden of Grind (GoG) world generation on or off.")
     print("Made for GTNH version 2.9. Other versions may use different setting names.\n")
+    print("IMPORTANT: Minecraft / the server must be CLOSED while you run this.")
+    print("If it is running, it can save its old settings over these files when it exits.\n")
     normal = ask("World: g = Garden of Grind, n = normal GTNH (turn GoG off) [g/n] ", ["g", "n"]) == "n"
     if normal:
         print("  Turning GoG off only affects new chunks: chunks that already exist stay as they are.")
@@ -527,18 +563,26 @@ def main():
             changed_files.append(f"{rel} (newly created)")
             print("  created")
 
+    skipped = len(todo) - len(changed_files)
     print(f"\nDone. {len(changed_files)} file(s) changed.")
+    if skipped:
+        print(f"{skipped} file(s) were skipped and still have their old settings.")
     if problems:
         print_problems(problems)
         pause()
         sys.exit(1)
-    print("All settings found and set. No problems.")
+    if not skipped:
+        print("All settings found and set. No problems.")
     pause()
 
 
 if __name__ == "__main__":
     try:
         main()
+    except KeyboardInterrupt:
+        print("\n\nStopped.")
+        print_changed()
+        sys.exit(1)
     except Exception as e:  # keep the window open instead of closing on an error
         print(f"\nUNEXPECTED ERROR: {e}")
         print_changed()

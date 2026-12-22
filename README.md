@@ -25,7 +25,7 @@ Leave the black window behind it open; it closes by itself. To use text question
 
 ### The text version
 
-If it can't find your configs, run `python gtnh_gog_config.py "path\to\.minecraft\config"`.
+If it can't find your configs, run `python gtnh_gog_config.py "path\to\your\instance"`.
 
 ## Turning GoG off
 
@@ -58,7 +58,7 @@ These are the Garden of Grind values. **Normal GTNH** sets the same settings bac
 | `config/GregTech/Pollution.cfg` *(optional)* | `"Activate Pollution"=false` |
 | `config/Thaumcraft.cfg` *(optional)* | `research_difficulty`: `1` for hard (solve it at the research table, the GTNH default) or `-1` for easy (buy it with research points). Left alone unless you pick the other one. |
 | `serverutilities/serverutilities.cfg` *(optional)* | Ranks, chunk claiming and chunk loading on |
-| `serverutilities/server/ranks.txt` *(optional)* | Claim and chunk-load limits for the `player`, `vip` and `admin` ranks |
+| `serverutilities/server/ranks.txt` *(optional)* | Claim and chunk-load limits for the `player`, `vip` and `admin` ranks, and `load_offline: true`, which keeps loaded chunks running while their owner is offline |
 
 ServerUtilities ignores `ranks.txt` unless ranks are enabled. Limits add up across a team, and keeping thousands of chunks loaded will hurt TPS.
 

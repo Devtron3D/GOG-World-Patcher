@@ -1,0 +1,4 @@
+# Windows needs CRLF line endings in .cmd files: store and check them out unchanged.
+*.cmd -text
+*.py text eol=lf
+*.md text eol=lf
