@@ -3,8 +3,11 @@
 setlocal
 set "GOG_SELF=%~f0"
 set "GOG_DIR=%~dp0"
+set "GOG_TEXT="
+if /i "%~1"=="/text" set "GOG_TEXT=1"
+if defined GOG_TEXT shift
 set "GOG_ARG=%~1"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "Invoke-Expression ([System.IO.File]::ReadAllText($env:GOG_SELF))"
+powershell -NoProfile -ExecutionPolicy Bypass -STA -Command "Invoke-Expression ([System.IO.File]::ReadAllText($env:GOG_SELF))"
 endlocal
 goto :eof
 #>
@@ -15,10 +18,11 @@ goto :eof
 #  No Python needed: runs on the PowerShell built into Windows 10/11.
 #
 #  Usage: put this file in your GTNH instance folder (the one that
-#  contains .minecraft) and double-click it.
+#  contains .minecraft) and double-click it. A window opens. For the
+#  text version instead, run:  gtnh_gog_config.cmd /text
 #
-#  It first CHECKS every file and setting and shows what it found,
-#  without changing anything. Then it asks before changing each file.
+#  It first CHECKS every file and setting and shows what it found.
+#  Nothing is changed until you click Apply (or say yes in the text version).
 #  Each changed file is backed up as <name>.bak before editing. An existing
 #  .bak is never overwritten: later backups get the date and time in the name.
 # =====================================================================
@@ -43,39 +47,40 @@ trap {
     exit 1
 }
 
-function C($cat, $key, $val) { [pscustomobject]@{ Cat = $cat; Key = $key; Val = $val } }
+function C($cat, $key, $val, $normal) { [pscustomobject]@{ Cat = $cat; Key = $key; Val = $val; Normal = $normal } }
 
-# file -> list of (category, key, value)
+# file -> list of (category, key, Garden of Grind value, normal GTNH value)
+# The normal values are the ones GTNH 2.9.0 to 2.9.3 ship with.
 $CHANGES = [ordered]@{
     'GregTech/WorldGeneration.cfg' = @(
-        (C 'endasteroids' 'B:generateEndAsteroids' 'false')
+        (C 'endasteroids' 'B:generateEndAsteroids' 'false' 'true')
     )
     'hodgepodge.cfg' = @(
-        (C 'tweaks' 'B:disableChunkTerrainGeneration' 'true'),
-        (C 'tweaks' 'B:disableWorldTypeChunkPopulation' 'true'),
-        (C 'tweaks' 'B:disableModdedChunkPopulation' 'false')
+        (C 'tweaks' 'B:disableChunkTerrainGeneration' 'true' 'false'),
+        (C 'tweaks' 'B:disableWorldTypeChunkPopulation' 'true' 'false'),
+        (C 'tweaks' 'B:disableModdedChunkPopulation' 'false' 'false')
     )
     'Natura.cfg' = @(
-        (C 'disabler' 'B:"Generate Ash Clouds"' 'false'),
-        (C 'disabler' 'B:"Generate Dark Clouds"' 'false'),
-        (C 'disabler' 'B:"Generate Overworld Clouds"' 'false'),
-        (C 'disabler' 'B:"Generate Sulfur Clouds"' 'false'),
-        (C 'disabler' 'B:"Generate Thornvines"' 'false')
+        (C 'disabler' 'B:"Generate Ash Clouds"' 'false' 'true'),
+        (C 'disabler' 'B:"Generate Dark Clouds"' 'false' 'true'),
+        (C 'disabler' 'B:"Generate Overworld Clouds"' 'false' 'false'),
+        (C 'disabler' 'B:"Generate Sulfur Clouds"' 'false' 'true'),
+        (C 'disabler' 'B:"Generate Thornvines"' 'false' 'true')
     )
     'Thaumcraft.cfg' = @(
-        (C 'world_generation' 'B:generate_aura_nodes' 'false'),
-        (C 'world_generation' 'B:generate_structures' 'false')
+        (C 'world_generation' 'B:generate_aura_nodes' 'false' 'true'),
+        (C 'world_generation' 'B:generate_structures' 'false' 'true')
     )
     'TinkersConstruct.cfg' = @(
-        (C 'dimblacklist' 'B:slimeIslGenDim0' 'false')
+        (C 'dimblacklist' 'B:slimeIslGenDim0' 'false' 'true')
     )
     'witchery.cfg' = @(
-        (C 'general' 'B:GenerateCovens' 'false'),
-        (C 'general' 'B:GenerateHobgoblinHuts' 'false'),
-        (C 'general' 'B:GenerateShacks' 'false'),
-        (C 'general' 'B:GenerateWickerMen' 'false'),
-        (C 'general' 'B:GenerateWitchHuts' 'false'),
-        (C 'general' 'B:GenerateApothecaries' 'true')   # keep TRUE (clay trade)
+        (C 'general' 'B:GenerateCovens' 'false' 'true'),
+        (C 'general' 'B:GenerateHobgoblinHuts' 'false' 'true'),
+        (C 'general' 'B:GenerateShacks' 'false' 'true'),
+        (C 'general' 'B:GenerateWickerMen' 'false' 'true'),
+        (C 'general' 'B:GenerateWitchHuts' 'false' 'true'),
+        (C 'general' 'B:GenerateApothecaries' 'true' 'true')   # keep TRUE (clay trade)
     )
 }
 
@@ -87,6 +92,15 @@ $ALLOW_ADD = @('hodgepodge.cfg')
 # ---- Optional: turn off GregTech pollution (asked at start) ----
 $POLLUTION_CFG = 'GregTech/Pollution.cfg'
 $POLLUTION_CHANGES = @( (C 'pollution' 'B:"Activate Pollution"' 'false') )
+
+# ---- Optional: Thaumcraft research, hard or easy (asked at start) ----
+# hard = every research is solved at the research table (the GTNH default),
+# easy = research is bought directly with research points.
+$RESEARCH_CFG = 'Thaumcraft.cfg'
+$RESEARCH_CHANGES = @{
+    hard = @( (C 'research' 'I:research_difficulty' '1') )
+    easy = @( (C 'research' 'I:research_difficulty' '-1') )
+}
 
 # ---- Optional: ServerUtilities claiming / chunk loading (asked at start) ----
 # Ranks MUST be enabled, otherwise ranks.txt is ignored.
@@ -315,6 +329,11 @@ function Get-BackupPath($path) {
     return $bak
 }
 
+function Get-Hash($path) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    return [BitConverter]::ToString($sha.ComputeHash([System.IO.File]::ReadAllBytes($path))).Replace('-', '')
+}
+
 # Writes the file and returns its backup's path ($null if the file is new).
 function Write-Cfg($path, $newLines) {
     $bak = $null
@@ -327,24 +346,202 @@ function Write-Cfg($path, $newLines) {
     } else {
         [void](New-Item -ItemType Directory -Force -Path (Split-Path $path -Parent))
     }
-    [System.IO.File]::WriteAllBytes($path, $LATIN1.GetBytes(($newLines -join $eol) + $eol))
+    try {
+        [System.IO.File]::WriteAllBytes($path, $LATIN1.GetBytes(($newLines -join $eol) + $eol))
+    } catch {
+        $err = $_
+        # Nothing was written: the backup is just a copy, so don't leave it behind.
+        try { if ($bak -and (Get-Hash $path) -eq (Get-Hash $bak)) { Remove-Item -LiteralPath $bak -Force } } catch { }
+        throw $err
+    }
     return $bak
 }
 
-function Find-ConfigDir {
-    $bases = @()
-    if ($env:GOG_DIR) { $bases += $env:GOG_DIR }
-    $bases += (Get-Location).Path
-    foreach ($b in $bases) {
-        foreach ($sub in @('.minecraft/config', 'minecraft/config', 'config', '')) {
-            $cand = if ($sub) { Resolve-Rel $b $sub } else { [System.IO.Path]::GetFullPath($b) }
-            if ((Test-Path -LiteralPath (Join-Path $cand 'hodgepodge.cfg') -PathType Leaf) -or
-                (Test-Path -LiteralPath (Join-Path $cand 'GregTech') -PathType Container)) {
-                return $cand
-            }
+# Accepts the instance folder, .minecraft or config itself. Returns the config
+# folder, or $null if there are no GTNH configs there.
+function Resolve-ConfigDir($base) {
+    if (-not $base -or -not (Test-Path -LiteralPath $base -PathType Container)) { return $null }
+    foreach ($sub in @('.minecraft/config', 'minecraft/config', 'config', '')) {
+        $cand = if ($sub) { Resolve-Rel $base $sub } else { [System.IO.Path]::GetFullPath($base) }
+        if ((Test-Path -LiteralPath (Join-Path $cand 'hodgepodge.cfg') -PathType Leaf) -or
+            (Test-Path -LiteralPath (Join-Path $cand 'GregTech') -PathType Container)) {
+            return $cand
         }
     }
     return $null
+}
+
+function Find-ConfigDir {
+    foreach ($b in @($env:GOG_DIR, (Get-Location).Path)) {
+        $found = Resolve-ConfigDir $b
+        if ($found) { return $found }
+    }
+    return $null
+}
+
+# The research difficulty set right now: hard, easy or '' (something else).
+function Get-Research($root) {
+    $path = Resolve-Rel $root $RESEARCH_CFG
+    if (Test-Path -LiteralPath $path -PathType Leaf) {
+        foreach ($r in 'hard', 'easy') {
+            if (@((Get-Plan $path $RESEARCH_CHANGES[$r] $false).Items)[0].Status -eq 'OK') { return $r }
+        }
+    }
+    return ''
+}
+
+# Check every file without changing anything. State is found, missing or create.
+# $world is gog or normal, $research is hard, easy or '' (leave it as it is).
+function Get-Check($root, $world, $pollution, $research, $su, $claim, $load) {
+    $targets = [ordered]@{}
+    foreach ($k in $CHANGES.Keys) {
+        $targets[$k] = @($CHANGES[$k])
+        if ($world -eq 'normal') { $targets[$k] = @($CHANGES[$k] | ForEach-Object { C $_.Cat $_.Key $_.Normal }) }
+    }
+    if ($pollution) { $targets[$POLLUTION_CFG] = $POLLUTION_CHANGES }
+    if ($research) { $targets[$RESEARCH_CFG] = @($targets[$RESEARCH_CFG]) + $RESEARCH_CHANGES[$research] }
+    if ($su) { $targets[$SU_CFG] = $SU_CFG_CHANGES }
+
+    $files = [System.Collections.Generic.List[object]]::new()
+    $problems = [System.Collections.Generic.List[string]]::new()
+    foreach ($relKey in $targets.Keys) {
+        $path = Resolve-Rel $root $relKey
+        $rel = $relKey.Replace('../', '')
+        $f = [pscustomobject]@{ RelKey = $relKey; Rel = $rel; Path = $path; State = 'missing'; Items = @(); NewLines = $null; Count = 0 }
+        $files.Add($f)
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            $problems.Add("$($rel): FILE NOT FOUND - launch the instance once to generate it")
+            continue
+        }
+        $plan = Get-Plan $path $targets[$relKey] ($ALLOW_ADD -contains $rel)
+        $f.State = 'found'; $f.Items = $plan.Items; $f.NewLines = $plan.NewLines
+        foreach ($it in $plan.Items) { if ($it.Status -eq 'NOCAT') { $problems.Add("$($rel): $($it.Key) - $($it.Detail)") } }
+    }
+
+    # ServerUtilities ranks.txt (outside the config folder)
+    if ($su) {
+        $path = Resolve-Rel $root $RANKS_FILE
+        $rel = $RANKS_FILE.Replace('../', '')
+        $f = [pscustomobject]@{ RelKey = $RANKS_FILE; Rel = $rel; Path = $path; State = 'create'; Items = @(); NewLines = $null; Count = 1 }
+        $files.Add($f)
+        if (Test-Path -LiteralPath $path -PathType Leaf) {
+            $plan = Get-RanksPlan $path (Get-RanksChanges $claim $load)
+            $f.State = 'found'; $f.Items = $plan.Items; $f.NewLines = $plan.NewLines
+            foreach ($it in $plan.Items) { if ($it.Status -eq 'NOCAT') { $problems.Add("$($rel): $($it.Detail)") } }
+        } else {
+            $f.NewLines = (Get-RanksTemplate $claim $load) -split "`r?`n"
+        }
+    }
+
+    foreach ($f in $files) {
+        if ($f.State -eq 'found') { $f.Count = @($f.Items | Where-Object { $_.Status -eq 'CHANGE' -or $_.Status -eq 'ADD' }).Count }
+    }
+    [pscustomobject]@{
+        Files    = $files
+        Problems = $problems
+        Todo     = @($files | Where-Object { $_.Count -gt 0 })
+        FoundAny = @($files | Where-Object { $_.State -eq 'found' }).Count
+    }
+}
+
+# ---- Undo list: one "run" line per run, then a "file" line per changed file ----
+$UNDO_FILE = 'gog_patcher_undo.txt'
+$UNDO_FILES = @($CHANGES.Keys) + @($POLLUTION_CFG, $SU_CFG, $RANKS_FILE)
+
+function Read-Runs($root) {
+    $runs = [System.Collections.Generic.List[object]]::new()
+    $list = Join-Path $root $UNDO_FILE
+    if (-not (Test-Path -LiteralPath $list -PathType Leaf)) { return ,$runs }
+    foreach ($line in (Read-Lines $list)) {
+        $p = $line.Split('|')
+        if ($p[0] -eq 'run' -and $p.Count -eq 2) {
+            $runs.Add([pscustomobject]@{ Time = $p[1]; Files = [System.Collections.Generic.List[object]]::new() })
+        } elseif ($p[0] -eq 'file' -and $p.Count -eq 4 -and $runs.Count -gt 0) {
+            # Only ever touch the files this patcher changes, and backups next to them.
+            $leaf = ($p[1] -split '/')[-1]
+            $bakOk = $p[2] -eq '' -or ($p[2] -notmatch '[\\/:]' -and $p[2].StartsWith("$leaf.") -and $p[2].EndsWith('.bak'))
+            if ($UNDO_FILES -contains $p[1] -and $bakOk) {
+                $runs[$runs.Count - 1].Files.Add([pscustomobject]@{ RelKey = $p[1]; Backup = $p[2]; Hash = $p[3] })
+            }
+        }
+    }
+    for ($i = $runs.Count - 1; $i -ge 0; $i--) { if ($runs[$i].Files.Count -eq 0) { $runs.RemoveAt($i) } }
+    return ,$runs
+}
+
+function Save-Runs($root, $runs) {
+    $list = Join-Path $root $UNDO_FILE
+    $out = @('# Used by "Undo last run" in the GoG patcher. Safe to delete.')
+    foreach ($r in $runs) {
+        if ($r.Files.Count -eq 0) { continue }
+        $out += "run|$($r.Time)"
+        foreach ($f in $r.Files) { $out += "file|$($f.RelKey)|$($f.Backup)|$($f.Hash)" }
+    }
+    if ($out.Count -gt 1) { [System.IO.File]::WriteAllText($list, ($out -join "`r`n") + "`r`n") }
+    elseif (Test-Path -LiteralPath $list) { Remove-Item -LiteralPath $list -Force }
+}
+
+function New-Run($root) {
+    $runs = Read-Runs $root
+    $run = [pscustomobject]@{ Time = (Get-Date).ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture); Files = [System.Collections.Generic.List[object]]::new() }
+    $runs.Add($run)
+    [pscustomobject]@{ Root = $root; Runs = $runs; Current = $run }
+}
+
+# Write one checked file and remember it for undo. Returns the backup's name
+# ('' if the file is new).
+function Invoke-Change($run, $t) {
+    $bak = Write-Cfg $t.Path $t.NewLines
+    $bakName = if ($bak) { Split-Path $bak -Leaf } else { '' }
+    $note = if ($bakName) { "backup: $bakName" } else { 'newly created' }
+    $CHANGED.Add("$($t.Rel) ($note)")
+    # The change itself worked, so a problem with the undo list is not an error.
+    try {
+        $run.Current.Files.Add([pscustomobject]@{ RelKey = $t.RelKey; Backup = $bakName; Hash = (Get-Hash $t.Path) })
+        Save-Runs $run.Root $run.Runs
+    } catch { Write-Host "  (Could not save the undo list: $($_.Exception.Message))" -ForegroundColor Yellow }
+    return $bakName
+}
+
+# What undoing the last run would do, or $null if there is nothing to undo.
+function Get-Undo($root) {
+    $runs = Read-Runs $root
+    if ($runs.Count -eq 0) { return $null }
+    $last = $runs[$runs.Count - 1]
+    $files = foreach ($f in $last.Files) {
+        $path = Resolve-Rel $root $f.RelKey
+        $bak = if ($f.Backup) { Join-Path (Split-Path $path -Parent) $f.Backup } else { '' }
+        $there = Test-Path -LiteralPath $path -PathType Leaf
+        [pscustomobject]@{
+            Entry = $f; Rel = $f.RelKey.Replace('../', ''); Path = $path; Backup = $bak; Exists = $there
+            Edited = $there -and (Get-Hash $path) -ne $f.Hash
+            Lost = [bool]$bak -and -not (Test-Path -LiteralPath $bak -PathType Leaf)
+        }
+    }
+    [pscustomobject]@{ Root = $root; Runs = $runs; Run = $last; Files = @($files) }
+}
+
+# Put back the files of the last run. If a file was edited since, the edited
+# version is kept as an extra backup. Returns the files whose backup is gone.
+function Invoke-Undo($undo) {
+    $lost = [System.Collections.Generic.List[string]]::new()
+    foreach ($f in $undo.Files) {
+        if ($f.Lost) {
+            $lost.Add($f.Rel)
+        } else {
+            if ($f.Edited) { Copy-Item -LiteralPath $f.Path -Destination (Get-BackupPath $f.Path) }
+            if ($f.Backup) {
+                Copy-Item -LiteralPath $f.Backup -Destination $f.Path
+                Remove-Item -LiteralPath $f.Backup -Force
+            } elseif ($f.Exists) {
+                Remove-Item -LiteralPath $f.Path
+            }
+        }
+        # Save after each file, so a retry after an error continues from here.
+        [void]$undo.Run.Files.Remove($f.Entry)
+        Save-Runs $undo.Root $undo.Runs
+    }
+    return ,$lost
 }
 
 function Ask($prompt, $options) {
@@ -357,12 +554,19 @@ function Ask($prompt, $options) {
     }
 }
 
+# A whole number from 0 to $MAX_CHUNKS, or $null.
+function ConvertTo-Chunks($text) {
+    $n = 0
+    if ($text.Trim() -match '^[0-9]+$' -and [int]::TryParse($text.Trim(), [ref]$n) -and $n -le $MAX_CHUNKS) { return $n }
+    return $null
+}
+
 function Ask-Number($prompt, $default) {
     while ($true) {
         $ans = Read-Host "$prompt [$default]"
         if ($null -eq $ans -or $ans.Trim() -eq '') { return $default }
-        $n = 0
-        if ($ans.Trim() -match '^\d+$' -and [int]::TryParse($ans.Trim(), [ref]$n) -and $n -le $MAX_CHUNKS) { return $n }
+        $n = ConvertTo-Chunks $ans
+        if ($null -ne $n) { return $n }
         Write-Host "  Please enter a whole number from 0 to $MAX_CHUNKS."
     }
 }
@@ -388,8 +592,283 @@ function Show-Problems($problems) {
     Write-Host "  Fix these by hand, or launch the instance once and run this again.`n"
 }
 
-# ============================== main ==============================
-$root = if ($env:GOG_ARG) { $env:GOG_ARG } else { Find-ConfigDir }
+# ============================= window =============================
+$XAML = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        Title="GoG World Patcher - GTNH 2.9" Width="600" SizeToContent="Height" ResizeMode="CanMinimize"
+        WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" FontSize="14" Background="White"
+        UseLayoutRounding="True">
+  <StackPanel Margin="20">
+    <TextBlock Text="Game folder" FontWeight="Bold" Margin="0,0,0,4"/>
+    <DockPanel>
+      <Button Name="BtnFolder" DockPanel.Dock="Right" Content="_Browse..." Padding="14,5" Margin="8,0,0,0"/>
+      <TextBox Name="TxtFolder" Padding="4,5" VerticalContentAlignment="Center" AutomationProperties.Name="Game folder"/>
+    </DockPanel>
+    <Border Name="BoxStatus" CornerRadius="4" Padding="14,10" Margin="0,14,0,14">
+      <StackPanel>
+        <TextBlock Name="TxtStatus" FontSize="16" FontWeight="Bold" TextWrapping="Wrap"/>
+        <TextBlock Name="TxtHint" TextWrapping="Wrap" Margin="0,4,0,0"/>
+      </StackPanel>
+    </Border>
+    <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
+      <TextBlock Text="World:" VerticalAlignment="Center"/>
+      <RadioButton Name="RadGog" GroupName="World" Content="_Garden of Grind" IsChecked="True" Margin="14,0,0,0" VerticalContentAlignment="Center"
+                   AutomationProperties.Name="World: Garden of Grind"/>
+      <RadioButton Name="RadNormal" GroupName="World" Content="_Normal GTNH (turn GoG off)" Margin="18,0,0,0" VerticalContentAlignment="Center"
+                   AutomationProperties.Name="World: normal GTNH, turn Garden of Grind off"/>
+    </StackPanel>
+    <CheckBox Name="ChkPollution" Content="Turn off GregTech _pollution" Margin="0,0,0,10"/>
+    <CheckBox Name="ChkClaims" Content="Set up _chunk claiming and chunk loading"/>
+    <StackPanel Name="RowClaims" Margin="22,8,0,0">
+      <StackPanel Orientation="Horizontal">
+        <TextBlock Text="Claim" VerticalAlignment="Center"/>
+        <TextBox Name="TxtClaim" Width="70" Margin="8,0,20,0" Padding="4,3" MaxLength="6" AutomationProperties.Name="Chunks each player can claim"/>
+        <TextBlock Text="Load" VerticalAlignment="Center"/>
+        <TextBox Name="TxtLoad" Width="70" Margin="8,0,12,0" Padding="4,3" MaxLength="6" AutomationProperties.Name="Chunks each player can load"/>
+        <TextBlock Text="chunks per player" VerticalAlignment="Center"/>
+      </StackPanel>
+      <TextBlock Text="Limits add up across a team. Thousands of loaded chunks can slow the game down."
+                 FontSize="12" Foreground="#555555" TextWrapping="Wrap" Margin="0,6,0,0"/>
+    </StackPanel>
+    <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
+      <TextBlock Text="Thaumcraft research:" VerticalAlignment="Center"/>
+      <RadioButton Name="RadHard" GroupName="Research" Content="_Hard" Margin="14,0,0,0" VerticalContentAlignment="Center"
+                   AutomationProperties.Name="Thaumcraft research: hard"/>
+      <RadioButton Name="RadEasy" GroupName="Research" Content="_Easy" Margin="18,0,0,0" VerticalContentAlignment="Center"
+                   AutomationProperties.Name="Thaumcraft research: easy"/>
+    </StackPanel>
+    <TextBlock Text="Hard: solve it at the research table (GTNH default). Easy: buy it with research points."
+               FontSize="12" Foreground="#555555" TextWrapping="Wrap" Margin="0,4,0,0"/>
+    <Expander Name="ExpDetails" Header="Show every change" Margin="0,14,0,0">
+      <TextBox Name="TxtDetails" IsReadOnly="True" Height="170" Margin="0,8,0,0" Padding="6" FontFamily="Consolas" FontSize="12"
+               VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" AutomationProperties.Name="Every change"/>
+    </Expander>
+    <DockPanel Margin="0,18,0,0" LastChildFill="False">
+      <Button Name="BtnUndo" DockPanel.Dock="Left" Content="_Undo last run" Padding="14,7"/>
+      <Button Name="BtnApply" DockPanel.Dock="Right" Content="_Apply" Padding="34,7" FontWeight="Bold"/>
+    </DockPanel>
+  </StackPanel>
+</Window>
+'@
+
+$NORMAL_NOTE = 'Turning GoG off only affects new chunks: chunks that already exist stay as they are.'
+
+function Format-Count($n, $word) { if ($n -eq 1) { "1 $word" } else { "$n $($word)s" } }
+
+function Set-Status($kind, $title, $hint) {
+    $color = switch ($kind) { 'ready' { '#E3EEFB' } 'good' { '#E1F3E5' } 'warn' { '#FFF1D2' } default { '#FBE3E4' } }
+    $ui.BoxStatus.Background = [Windows.Media.BrushConverter]::new().ConvertFromString($color)
+    $ui.TxtStatus.Text = $title
+    $ui.TxtHint.Text = $hint
+}
+
+function Show-Box($text, $buttons, $icon) {
+    # Let the window finish drawing first, so it isn't out of date behind the message.
+    $ui.Win.Dispatcher.Invoke([Action]{ }, [Windows.Threading.DispatcherPriority]::Loaded)
+    return [Windows.MessageBox]::Show($ui.Win, $text, 'GoG World Patcher', [Windows.MessageBoxButton]$buttons, [Windows.MessageBoxImage]$icon)
+}
+
+function Format-Details($check, $claim, $load) {
+    $out = @()
+    if ($check.Problems.Count -gt 0) {
+        $out += 'NOT FOUND, will not be changed:'
+        foreach ($p in $check.Problems) { $out += "  - $p" }
+        $out += ''
+    }
+    foreach ($f in $check.Files) {
+        $out += $f.Rel
+        if ($f.State -eq 'missing') { $out += '  !!      file not found - launch the instance once to generate it' }
+        elseif ($f.State -eq 'create') { $out += "  CREATE  new file with $claim claimed / $load loaded chunks per player" }
+        else { foreach ($it in $f.Items) { $out += "$($TAGS[$it.Status])$($it.Key): $($it.Detail)" } }
+        $out += ''
+    }
+    return ($out -join "`r`n").TrimEnd()
+}
+
+# Check the chosen folder and options again, and show the result.
+# Returns the check, or $null if there is nothing that could be applied.
+function Update-Window {
+    $ui.Timer.Stop()
+    $ui.BtnApply.IsEnabled = $false
+    $ui.BtnUndo.IsEnabled = $false
+    $ui.TxtDetails.Text = ''
+    $ui.Root = $null
+    $su = [bool]$ui.ChkClaims.IsChecked
+    $ui.RowClaims.IsEnabled = $su
+
+    $folder = $ui.TxtFolder.Text.Trim().Trim('"')
+    if (-not $folder) {
+        Set-Status 'warn' 'Choose your GTNH folder' 'Click Browse and pick your instance folder (the one with .minecraft in it).'
+        return
+    }
+    $root = try { Resolve-ConfigDir $folder } catch { $null }
+    if (-not $root) {
+        Set-Status 'bad' 'No GTNH configs found in this folder' 'Pick your instance, .minecraft or config folder. If this is the right one, start the game once, close it and try again.'
+        return
+    }
+    $ui.Root = $root
+    $ui.BtnUndo.IsEnabled = $null -ne (Get-Undo $root)
+
+    $claim = ConvertTo-Chunks $ui.TxtClaim.Text
+    $load = ConvertTo-Chunks $ui.TxtLoad.Text
+    if ($su -and ($null -eq $claim -or $null -eq $load)) {
+        Set-Status 'bad' 'Check the chunk limits' "Enter whole numbers from 0 to $MAX_CHUNKS."
+        return
+    }
+    try {
+        # For a newly chosen folder, start with the research setting it has now.
+        if ($ui.ResearchFor -ne $root) {
+            $now = Get-Research $root
+            $ui.RadHard.IsChecked = $now -eq 'hard'
+            $ui.RadEasy.IsChecked = $now -eq 'easy'
+            $ui.ResearchFor = $root
+        }
+        $research = if ($ui.RadEasy.IsChecked) { 'easy' } elseif ($ui.RadHard.IsChecked) { 'hard' } else { '' }
+        $world = if ($ui.RadNormal.IsChecked) { 'normal' } else { 'gog' }
+        $check = Get-Check $root $world ([bool]$ui.ChkPollution.IsChecked) $research $su $claim $load
+    } catch {
+        Set-Status 'bad' "Couldn't read the configs" $_.Exception.GetBaseException().Message
+        return
+    }
+    $ui.TxtDetails.Text = Format-Details $check $claim $load
+    $changes = 0
+    foreach ($t in $check.Todo) { $changes += $t.Count }
+    $what = "$(Format-Count $changes 'change') in $(Format-Count $check.Todo.Count 'file')"
+    if ($check.Problems.Count -gt 0) {
+        $missing = "$(Format-Count $check.Problems.Count 'item') not found"
+        $why = 'Open the list below to see what is missing. Starting the game once and closing it often fixes this.'
+        if ($changes -gt 0) { Set-Status 'warn' "$what ready, but $missing" "$why Apply changes only what was found." }
+        else { Set-Status 'warn' "Nothing to change, but $missing" $why }
+    } elseif ($changes -gt 0) {
+        $hint = 'Close Minecraft before you apply. Every changed file is backed up first.'
+        if ($world -eq 'normal') { $hint += " $NORMAL_NOTE" }
+        Set-Status 'ready' "Ready: $what" $hint
+    } else {
+        Set-Status 'good' 'Already set up' 'Everything selected here is already set correctly.'
+    }
+    $ui.BtnApply.IsEnabled = $changes -gt 0
+    return $check
+}
+
+function Invoke-ApplyClick {
+    $check = Update-Window   # check again, in case a file changed in the meantime
+    if ($null -eq $check -or $check.Todo.Count -eq 0) { return }
+    if ($check.Problems.Count -gt 0) {
+        $q = "$(Format-Count $check.Problems.Count 'item') could not be found and will be skipped.`n`nChange the rest anyway?"
+        if ((Show-Box $q 'YesNo' 'Warning') -ne 'Yes') { return }
+    }
+    $run = New-Run $ui.Root
+    $done = 0
+    foreach ($t in $check.Todo) {
+        try { [void](Invoke-Change $run $t) } catch {
+            $msg = "Could not write $($t.Rel):`n$($_.Exception.GetBaseException().Message)`n`nIs the file open in another program, read-only, or is Minecraft running?`n`n"
+            $msg += if ($done -gt 0) { "$(Format-Count $done 'file') had already been changed. Use Undo last run to put them back, or fix the problem and click Apply again." } else { 'No files were changed.' }
+            [void](Update-Window)
+            [void](Show-Box $msg 'OK' 'Error')
+            return
+        }
+        $done++
+    }
+    $after = Update-Window
+    if ($after -and $after.Problems.Count -eq 0 -and $after.Todo.Count -eq 0) {
+        Set-Status 'good' "Done: $(Format-Count $done 'file') changed" 'Backups were saved next to them. You can close this window and start the game.'
+    }
+}
+
+function Invoke-UndoClick {
+    if (-not $ui.Root) { return }
+    $undo = Get-Undo $ui.Root
+    if ($null -eq $undo) { [void](Update-Window); return }
+    $q = "Undo the run from $($undo.Run.Time)?`n`nThis puts back $(Format-Count $undo.Files.Count 'file') as before that run. Close Minecraft first."
+    $edited = @($undo.Files | Where-Object { $_.Edited }).Count
+    if ($edited -gt 0) {
+        $q += "`n`n$(Format-Count $edited 'file') changed after that run, by the game or by you. The current version will be kept as an extra .bak file."
+    }
+    if ((Show-Box $q 'YesNo' 'Question') -ne 'Yes') { return }
+    try { $lost = Invoke-Undo $undo } catch {
+        $msg = "Could not put back every file:`n$($_.Exception.GetBaseException().Message)`n`nClose Minecraft and any program using the file, then click Undo last run again."
+        [void](Update-Window)
+        [void](Show-Box $msg 'OK' 'Error')
+        return
+    }
+    [void](Update-Window)
+    if ($lost.Count -gt 0) {
+        [void](Show-Box "These files could not be put back, because their backup is gone:`n`n$($lost -join "`n")" 'OK' 'Warning')
+    } else {
+        Set-Status 'good' "Undone: $(Format-Count $undo.Files.Count 'file') put back" "The run from $($undo.Run.Time) was undone."
+    }
+}
+
+function Invoke-BrowseClick {
+    Add-Type -AssemblyName System.Windows.Forms
+    $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+    $dlg.Description = 'Pick your GTNH instance folder (the one with .minecraft in it).'
+    $dlg.ShowNewFolderButton = $false
+    $now = $ui.TxtFolder.Text.Trim().Trim('"')
+    if ($now -and (Test-Path -LiteralPath $now -PathType Container)) { $dlg.SelectedPath = $now }
+    if ($dlg.ShowDialog() -eq 'OK') {
+        $ui.TxtFolder.Text = $dlg.SelectedPath
+        [void](Update-Window)
+    }
+}
+
+# Run a click handler. An error is shown in a message instead of closing the window.
+function Invoke-Safely($action) {
+    try { [void](& $action) } catch { [void](Show-Box "Unexpected error:`n$($_.Exception.GetBaseException().Message)" 'OK' 'Error') }
+}
+
+function New-PatcherWindow {
+    Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+    $win = [Windows.Markup.XamlReader]::Parse($XAML)
+    $u = @{ Win = $win; Root = $null; ResearchFor = $null; Timer = [Windows.Threading.DispatcherTimer]::new() }
+    foreach ($n in 'BtnFolder', 'TxtFolder', 'BoxStatus', 'TxtStatus', 'TxtHint', 'ChkPollution', 'ChkClaims', 'RowClaims',
+                   'RadGog', 'RadNormal', 'RadHard', 'RadEasy', 'TxtClaim', 'TxtLoad', 'TxtDetails', 'BtnUndo', 'BtnApply') { $u[$n] = $win.FindName($n) }
+    $start = if ($env:GOG_ARG) { $env:GOG_ARG } else { Find-ConfigDir }
+    $u.TxtFolder.Text = "$start"
+    $u.TxtClaim.Text = "$DEFAULT_CHUNKS"
+    $u.TxtLoad.Text = "$DEFAULT_CHUNKS"
+
+    # Typing waits a moment before checking; everything else checks right away.
+    $u.Timer.Interval = [TimeSpan]::FromMilliseconds(400)
+    $u.Timer.Add_Tick({ Invoke-Safely { Update-Window } })
+    foreach ($n in 'TxtFolder', 'TxtClaim', 'TxtLoad') {
+        $u[$n].Add_TextChanged({ $ui.BtnApply.IsEnabled = $false; $ui.Timer.Stop(); $ui.Timer.Start() })
+    }
+    foreach ($n in 'ChkPollution', 'ChkClaims', 'RadGog', 'RadNormal', 'RadHard', 'RadEasy') { $u[$n].Add_Click({ Invoke-Safely { Update-Window } }) }
+    # Opening the list makes the window taller: move it up if it no longer fits.
+    $win.Add_SizeChanged({
+        $area = [Windows.SystemParameters]::WorkArea
+        if ($ui.Win.Top + $ui.Win.ActualHeight -gt $area.Bottom) {
+            $ui.Win.Top = [Math]::Max($area.Top, $area.Bottom - $ui.Win.ActualHeight)
+        }
+    })
+    $u.BtnFolder.Add_Click({ Invoke-Safely { Invoke-BrowseClick } })
+    $u.BtnApply.Add_Click({ Invoke-Safely { Invoke-ApplyClick } })
+    $u.BtnUndo.Add_Click({ Invoke-Safely { Invoke-UndoClick } })
+    return $u
+}
+
+if (-not $env:GOG_TEXT) {
+    Write-Host 'Opening the GoG World Patcher window...'
+    Write-Host 'Leave this black window open. It closes by itself when you are done.'
+    $ui = $null
+    try {
+        $ui = New-PatcherWindow
+        [void](Update-Window)
+    } catch {
+        $ui = $null
+        Write-Host "`nThe window could not be opened ($($_.Exception.GetBaseException().Message))." -ForegroundColor Yellow
+        Write-Host "Using the text version instead.`n" -ForegroundColor Yellow
+    }
+    if ($ui) {
+        [void]$ui.Win.ShowDialog()
+        exit 0
+    }
+}
+
+# =========================== text version =========================
+$root = if ($env:GOG_ARG) { Resolve-ConfigDir $env:GOG_ARG } else { Find-ConfigDir }
+if (-not $root) { $root = $env:GOG_ARG }
 if (-not $root -or -not (Test-Path -LiteralPath $root -PathType Container)) {
     Write-Host "Couldn't find the config folder. Put this file in your GTNH"
     Write-Host "instance folder (the one containing .minecraft) and run it again."
@@ -397,65 +876,43 @@ if (-not $root -or -not (Test-Path -LiteralPath $root -PathType Container)) {
     exit 1
 }
 Write-Host "Using config folder: $root`n"
-Write-Host "This sets up Garden of Grind (GoG) world generation."
+Write-Host "This turns Garden of Grind (GoG) world generation on or off."
 Write-Host "Made for GTNH version 2.9. Other versions may use different setting names.`n"
 Write-Host "IMPORTANT: Minecraft / the server must be CLOSED while you run this." -ForegroundColor Yellow
 Write-Host "If it is running, it can save its old settings over these files when it exits.`n" -ForegroundColor Yellow
 
-$targets = [ordered]@{}
-foreach ($k in $CHANGES.Keys) { $targets[$k] = $CHANGES[$k] }
-if ((Ask 'Turn OFF GregTech pollution? [y/n]' @('y', 'n')) -eq 'y') { $targets[$POLLUTION_CFG] = $POLLUTION_CHANGES }
+$world = @{ g = 'gog'; n = 'normal' }[(Ask 'World: g = Garden of Grind, n = normal GTNH (turn GoG off) [g/n]' @('g', 'n'))]
+if ($world -eq 'normal') { Write-Host "  $NORMAL_NOTE" -ForegroundColor Yellow }
+$pollution = (Ask 'Turn OFF GregTech pollution? [y/n]' @('y', 'n')) -eq 'y'
+Write-Host 'Thaumcraft research: h = hard (GTNH default), e = easy (buy it with research points), k = keep as it is'
+$research = @{ h = 'hard'; e = 'easy'; k = '' }[(Ask 'Thaumcraft research? [h/e/k]' @('h', 'e', 'k'))]
 $su = (Ask 'Also set up ServerUtilities chunk claiming and chunk loading? [y/n]' @('y', 'n')) -eq 'y'
+$claim = $load = $DEFAULT_CHUNKS
 if ($su) {
     $claim = Ask-Number '  How many chunks can each player CLAIM?' $DEFAULT_CHUNKS
     $load  = Ask-Number '  How many chunks can each player CHUNK LOAD?' $DEFAULT_CHUNKS
-    $targets[$SU_CFG] = $SU_CFG_CHANGES
 }
 Write-Host ''
 
 # 1) Check everything first. Nothing is changed in this step.
 Write-Host "=== Checking files (nothing is changed yet) ===`n"
-$todo = [System.Collections.Generic.List[object]]::new()
-$problems = [System.Collections.Generic.List[string]]::new()
-$foundAny = 0
-foreach ($relKey in $targets.Keys) {
-    $path = Resolve-Rel $root $relKey
-    $rel = $relKey.Replace('../', '')
-    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
-        Write-Host "[MISSING FILE] $rel" -ForegroundColor Red
-        Write-Host "  !!      file not found - launch the instance once to generate it`n" -ForegroundColor Red
-        $problems.Add("$($rel): FILE NOT FOUND - launch the instance once to generate it")
-        continue
-    }
-    $plan = Get-Plan $path $targets[$relKey] ($ALLOW_ADD -contains $rel)
-    $foundAny++
-    Write-Host "[found] $rel"
-    Show-Items $plan.Items
-    foreach ($it in $plan.Items) { if ($it.Status -eq 'NOCAT') { $problems.Add("$($rel): $($it.Key) - $($it.Detail)") } }
-    Write-Host ''
-    $n = @($plan.Items | Where-Object { $_.Status -eq 'CHANGE' -or $_.Status -eq 'ADD' }).Count
-    if ($n -gt 0) { $todo.Add([pscustomobject]@{ Rel = $rel; Path = $path; NewLines = $plan.NewLines; Count = $n }) }
-}
-
-# ServerUtilities ranks.txt (outside the config folder)
-if ($su) {
-    $rel = 'serverutilities/server/ranks.txt'
-    $path = Resolve-Rel $root $RANKS_FILE
-    if (Test-Path -LiteralPath $path -PathType Leaf) {
-        $plan = Get-RanksPlan $path (Get-RanksChanges $claim $load)
-        $foundAny++
-        Write-Host "[found] $rel"
-        Show-Items $plan.Items
-        foreach ($it in $plan.Items) { if ($it.Status -eq 'NOCAT') { $problems.Add("$($rel): $($it.Detail)") } }
-        $n = @($plan.Items | Where-Object { $_.Status -eq 'CHANGE' -or $_.Status -eq 'ADD' }).Count
-        if ($n -gt 0) { $todo.Add([pscustomobject]@{ Rel = $rel; Path = $path; NewLines = $plan.NewLines; Count = $n }) }
-    } else {
-        Write-Host "[MISSING FILE] $rel" -ForegroundColor Yellow
+$check = Get-Check $root $world $pollution $research $su $claim $load
+foreach ($f in $check.Files) {
+    if ($f.State -eq 'missing') {
+        Write-Host "[MISSING FILE] $($f.Rel)" -ForegroundColor Red
+        Write-Host "  !!      file not found - launch the instance once to generate it" -ForegroundColor Red
+    } elseif ($f.State -eq 'create') {
+        Write-Host "[MISSING FILE] $($f.Rel)" -ForegroundColor Yellow
         Write-Host "  CREATE  will be created with $claim claimed / $load loaded chunks per player" -ForegroundColor Cyan
-        $todo.Add([pscustomobject]@{ Rel = $rel; Path = $path; NewLines = ((Get-RanksTemplate $claim $load) -split "`r?`n"); Count = 1 })
+    } else {
+        Write-Host "[found] $($f.Rel)"
+        Show-Items $f.Items
     }
     Write-Host ''
 }
+$todo = $check.Todo
+$problems = $check.Problems
+$foundAny = $check.FoundAny
 
 if ($problems.Count -gt 0) {
     Show-Problems $problems
@@ -493,6 +950,7 @@ if ($todo.Count -eq 0) {
 Write-Host "=== Apply changes ==="
 Write-Host "For each file: y = change it, n = skip it, a = change all remaining, q = quit`n"
 $applyAll = $false
+$run = New-Run $root
 $done = 0
 foreach ($t in $todo) {
     $exists = Test-Path -LiteralPath $t.Path -PathType Leaf
@@ -504,7 +962,7 @@ foreach ($t in $todo) {
         if ($ans -eq 'a') { $applyAll = $true }
     }
     try {
-        $bak = Write-Cfg $t.Path $t.NewLines
+        $bakName = Invoke-Change $run $t
     } catch {
         Write-Host "`n  ERROR: could not write $($t.Rel): $($_.Exception.Message)" -ForegroundColor Red
         Write-Host "  (Is the file open in another program, read-only, or is Minecraft running?)" -ForegroundColor Red
@@ -514,12 +972,9 @@ foreach ($t in $todo) {
         exit 1
     }
     $done++
-    if ($bak) {
-        $bakName = Split-Path $bak -Leaf
-        $CHANGED.Add("$($t.Rel) (backup: $bakName)")
+    if ($bakName) {
         Write-Host "  changed $($t.Rel) (backup saved as $bakName)" -ForegroundColor Green
     } else {
-        $CHANGED.Add("$($t.Rel) (newly created)")
         Write-Host "  created $($t.Rel)" -ForegroundColor Green
     }
 }
