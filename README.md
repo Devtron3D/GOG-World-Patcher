@@ -2,7 +2,7 @@
 
 > **Made for GTNH 2.9.** On other versions, settings with different names are reported as not found instead of changed.
 
-Applies the Garden of Grind world-generation config changes to a GT New Horizons instance. It can also turn off pollution, switch Thaumcraft research between hard and easy, and set ServerUtilities claim and chunk-load limits.
+Applies the Garden of Grind world-generation config changes to a GT New Horizons instance, or turns them off again. It can also turn off pollution, switch Thaumcraft research between hard and easy, and set ServerUtilities claim and chunk-load limits.
 
 ## Usage
 
@@ -16,7 +16,7 @@ Both versions make exactly the same changes.
 ### The window (Windows)
 
 1. Check that it found your game folder. If not, click **Browse** and pick your instance folder.
-2. Tick what you want. The top line shows how many changes are ready, and **Show every change** lists them all.
+2. Pick **Garden of Grind** or **Normal GTNH** and tick what else you want. The top line shows how many changes are ready, and **Show every change** lists them all.
 3. Click **Apply**.
 
 **Undo last run** puts the files back as they were before the last run. Click it again to undo the run before that. It can't undo runs made with the Python version.
@@ -27,9 +27,15 @@ Leave the black window behind it open; it closes by itself. To use text question
 
 If it can't find your configs, run `python gtnh_gog_config.py "path\to\.minecraft\config"`.
 
+## Turning GoG off
+
+Pick **Normal GTNH** (or answer `n` in the text version) and apply. This sets every Garden of Grind setting back to the value GTNH 2.9 ships with, even if the backups are gone or GoG was set up by hand. Pollution, ServerUtilities and Thaumcraft research are separate and stay as they are.
+
+It only affects new chunks: chunks that already exist stay as they are. For a completely normal world, create a new one.
+
 ## How it works
 
-1. **Asks** whether to turn off pollution, whether Thaumcraft research should be hard or easy, and whether to set up ServerUtilities claiming (default 5000 claimed and 5000 loaded chunks per player, max 30000).
+1. **Asks** whether you want Garden of Grind or normal GTNH, whether to turn off pollution, whether Thaumcraft research should be hard or easy, and whether to set up ServerUtilities claiming (default 5000 claimed and 5000 loaded chunks per player, max 30000).
 2. **Checks** every file and setting without changing anything. If something is missing, it lists it and lets you quit with no changes.
 3. **Changes nothing until you say so**: you click Apply in the window, or confirm each file in the text version. It saves a `.bak` backup of every file it changes. Running it again never overwrites an earlier backup: later ones get the date and time in the name, like `Natura.cfg.20260131-184500.bak`.
 
@@ -38,6 +44,8 @@ If a file can't be written (locked, read-only, or the game is running), it stops
 **To undo:** click **Undo last run** in the window. By hand: delete the changed file and rename its backup to the original name. The plain `.bak` is the oldest backup, from before the first change; dated ones are from later runs.
 
 ## Changes
+
+These are the Garden of Grind values. **Normal GTNH** sets the same settings back to the GTNH defaults.
 
 | File | Settings |
 |---|---|

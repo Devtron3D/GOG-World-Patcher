@@ -47,39 +47,40 @@ trap {
     exit 1
 }
 
-function C($cat, $key, $val) { [pscustomobject]@{ Cat = $cat; Key = $key; Val = $val } }
+function C($cat, $key, $val, $normal) { [pscustomobject]@{ Cat = $cat; Key = $key; Val = $val; Normal = $normal } }
 
-# file -> list of (category, key, value)
+# file -> list of (category, key, Garden of Grind value, normal GTNH value)
+# The normal values are the ones GTNH 2.9.0 to 2.9.3 ship with.
 $CHANGES = [ordered]@{
     'GregTech/WorldGeneration.cfg' = @(
-        (C 'endasteroids' 'B:generateEndAsteroids' 'false')
+        (C 'endasteroids' 'B:generateEndAsteroids' 'false' 'true')
     )
     'hodgepodge.cfg' = @(
-        (C 'tweaks' 'B:disableChunkTerrainGeneration' 'true'),
-        (C 'tweaks' 'B:disableWorldTypeChunkPopulation' 'true'),
-        (C 'tweaks' 'B:disableModdedChunkPopulation' 'false')
+        (C 'tweaks' 'B:disableChunkTerrainGeneration' 'true' 'false'),
+        (C 'tweaks' 'B:disableWorldTypeChunkPopulation' 'true' 'false'),
+        (C 'tweaks' 'B:disableModdedChunkPopulation' 'false' 'false')
     )
     'Natura.cfg' = @(
-        (C 'disabler' 'B:"Generate Ash Clouds"' 'false'),
-        (C 'disabler' 'B:"Generate Dark Clouds"' 'false'),
-        (C 'disabler' 'B:"Generate Overworld Clouds"' 'false'),
-        (C 'disabler' 'B:"Generate Sulfur Clouds"' 'false'),
-        (C 'disabler' 'B:"Generate Thornvines"' 'false')
+        (C 'disabler' 'B:"Generate Ash Clouds"' 'false' 'true'),
+        (C 'disabler' 'B:"Generate Dark Clouds"' 'false' 'true'),
+        (C 'disabler' 'B:"Generate Overworld Clouds"' 'false' 'false'),
+        (C 'disabler' 'B:"Generate Sulfur Clouds"' 'false' 'true'),
+        (C 'disabler' 'B:"Generate Thornvines"' 'false' 'true')
     )
     'Thaumcraft.cfg' = @(
-        (C 'world_generation' 'B:generate_aura_nodes' 'false'),
-        (C 'world_generation' 'B:generate_structures' 'false')
+        (C 'world_generation' 'B:generate_aura_nodes' 'false' 'true'),
+        (C 'world_generation' 'B:generate_structures' 'false' 'true')
     )
     'TinkersConstruct.cfg' = @(
-        (C 'dimblacklist' 'B:slimeIslGenDim0' 'false')
+        (C 'dimblacklist' 'B:slimeIslGenDim0' 'false' 'true')
     )
     'witchery.cfg' = @(
-        (C 'general' 'B:GenerateCovens' 'false'),
-        (C 'general' 'B:GenerateHobgoblinHuts' 'false'),
-        (C 'general' 'B:GenerateShacks' 'false'),
-        (C 'general' 'B:GenerateWickerMen' 'false'),
-        (C 'general' 'B:GenerateWitchHuts' 'false'),
-        (C 'general' 'B:GenerateApothecaries' 'true')   # keep TRUE (clay trade)
+        (C 'general' 'B:GenerateCovens' 'false' 'true'),
+        (C 'general' 'B:GenerateHobgoblinHuts' 'false' 'true'),
+        (C 'general' 'B:GenerateShacks' 'false' 'true'),
+        (C 'general' 'B:GenerateWickerMen' 'false' 'true'),
+        (C 'general' 'B:GenerateWitchHuts' 'false' 'true'),
+        (C 'general' 'B:GenerateApothecaries' 'true' 'true')   # keep TRUE (clay trade)
     )
 }
 
@@ -390,10 +391,13 @@ function Get-Research($root) {
 }
 
 # Check every file without changing anything. State is found, missing or create.
-# $research is hard, easy or '' (leave it as it is).
-function Get-Check($root, $pollution, $research, $su, $claim, $load) {
+# $world is gog or normal, $research is hard, easy or '' (leave it as it is).
+function Get-Check($root, $world, $pollution, $research, $su, $claim, $load) {
     $targets = [ordered]@{}
-    foreach ($k in $CHANGES.Keys) { $targets[$k] = $CHANGES[$k] }
+    foreach ($k in $CHANGES.Keys) {
+        $targets[$k] = @($CHANGES[$k])
+        if ($world -eq 'normal') { $targets[$k] = @($CHANGES[$k] | ForEach-Object { C $_.Cat $_.Key $_.Normal }) }
+    }
     if ($pollution) { $targets[$POLLUTION_CFG] = $POLLUTION_CHANGES }
     if ($research) { $targets[$RESEARCH_CFG] = @($targets[$RESEARCH_CFG]) + $RESEARCH_CHANGES[$research] }
     if ($su) { $targets[$SU_CFG] = $SU_CFG_CHANGES }
@@ -606,7 +610,13 @@ $XAML = @'
         <TextBlock Name="TxtHint" TextWrapping="Wrap" Margin="0,4,0,0"/>
       </StackPanel>
     </Border>
-    <CheckBox Content="Garden of Grind world (always on)" IsChecked="True" IsEnabled="False" Margin="0,0,0,10"/>
+    <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
+      <TextBlock Text="World:" VerticalAlignment="Center"/>
+      <RadioButton Name="RadGog" GroupName="World" Content="_Garden of Grind" IsChecked="True" Margin="14,0,0,0" VerticalContentAlignment="Center"
+                   AutomationProperties.Name="World: Garden of Grind"/>
+      <RadioButton Name="RadNormal" GroupName="World" Content="_Normal GTNH (turn GoG off)" Margin="18,0,0,0" VerticalContentAlignment="Center"
+                   AutomationProperties.Name="World: normal GTNH, turn Garden of Grind off"/>
+    </StackPanel>
     <CheckBox Name="ChkPollution" Content="Turn off GregTech _pollution" Margin="0,0,0,10"/>
     <CheckBox Name="ChkClaims" Content="Set up _chunk claiming and chunk loading"/>
     <StackPanel Name="RowClaims" Margin="22,8,0,0">
@@ -640,6 +650,8 @@ $XAML = @'
   </StackPanel>
 </Window>
 '@
+
+$NORMAL_NOTE = 'Turning GoG off only affects new chunks: chunks that already exist stay as they are.'
 
 function Format-Count($n, $word) { if ($n -eq 1) { "1 $word" } else { "$n $($word)s" } }
 
@@ -712,7 +724,8 @@ function Update-Window {
             $ui.ResearchFor = $root
         }
         $research = if ($ui.RadEasy.IsChecked) { 'easy' } elseif ($ui.RadHard.IsChecked) { 'hard' } else { '' }
-        $check = Get-Check $root ([bool]$ui.ChkPollution.IsChecked) $research $su $claim $load
+        $world = if ($ui.RadNormal.IsChecked) { 'normal' } else { 'gog' }
+        $check = Get-Check $root $world ([bool]$ui.ChkPollution.IsChecked) $research $su $claim $load
     } catch {
         Set-Status 'bad' "Couldn't read the configs" $_.Exception.GetBaseException().Message
         return
@@ -727,7 +740,9 @@ function Update-Window {
         if ($changes -gt 0) { Set-Status 'warn' "$what ready, but $missing" "$why Apply changes only what was found." }
         else { Set-Status 'warn' "Nothing to change, but $missing" $why }
     } elseif ($changes -gt 0) {
-        Set-Status 'ready' "Ready: $what" 'Close Minecraft before you apply. Every changed file is backed up first.'
+        $hint = 'Close Minecraft before you apply. Every changed file is backed up first.'
+        if ($world -eq 'normal') { $hint += " $NORMAL_NOTE" }
+        Set-Status 'ready' "Ready: $what" $hint
     } else {
         Set-Status 'good' 'Already set up' 'Everything selected here is already set correctly.'
     }
@@ -807,7 +822,7 @@ function New-PatcherWindow {
     $win = [Windows.Markup.XamlReader]::Parse($XAML)
     $u = @{ Win = $win; Root = $null; ResearchFor = $null; Timer = [Windows.Threading.DispatcherTimer]::new() }
     foreach ($n in 'BtnFolder', 'TxtFolder', 'BoxStatus', 'TxtStatus', 'TxtHint', 'ChkPollution', 'ChkClaims', 'RowClaims',
-                   'RadHard', 'RadEasy', 'TxtClaim', 'TxtLoad', 'TxtDetails', 'BtnUndo', 'BtnApply') { $u[$n] = $win.FindName($n) }
+                   'RadGog', 'RadNormal', 'RadHard', 'RadEasy', 'TxtClaim', 'TxtLoad', 'TxtDetails', 'BtnUndo', 'BtnApply') { $u[$n] = $win.FindName($n) }
     $start = if ($env:GOG_ARG) { $env:GOG_ARG } else { Find-ConfigDir }
     $u.TxtFolder.Text = "$start"
     $u.TxtClaim.Text = "$DEFAULT_CHUNKS"
@@ -819,7 +834,7 @@ function New-PatcherWindow {
     foreach ($n in 'TxtFolder', 'TxtClaim', 'TxtLoad') {
         $u[$n].Add_TextChanged({ $ui.BtnApply.IsEnabled = $false; $ui.Timer.Stop(); $ui.Timer.Start() })
     }
-    foreach ($n in 'ChkPollution', 'ChkClaims', 'RadHard', 'RadEasy') { $u[$n].Add_Click({ Invoke-Safely { Update-Window } }) }
+    foreach ($n in 'ChkPollution', 'ChkClaims', 'RadGog', 'RadNormal', 'RadHard', 'RadEasy') { $u[$n].Add_Click({ Invoke-Safely { Update-Window } }) }
     # Opening the list makes the window taller: move it up if it no longer fits.
     $win.Add_SizeChanged({
         $area = [Windows.SystemParameters]::WorkArea
@@ -861,11 +876,13 @@ if (-not $root -or -not (Test-Path -LiteralPath $root -PathType Container)) {
     exit 1
 }
 Write-Host "Using config folder: $root`n"
-Write-Host "This sets up Garden of Grind (GoG) world generation."
+Write-Host "This turns Garden of Grind (GoG) world generation on or off."
 Write-Host "Made for GTNH version 2.9. Other versions may use different setting names.`n"
 Write-Host "IMPORTANT: Minecraft / the server must be CLOSED while you run this." -ForegroundColor Yellow
 Write-Host "If it is running, it can save its old settings over these files when it exits.`n" -ForegroundColor Yellow
 
+$world = @{ g = 'gog'; n = 'normal' }[(Ask 'World: g = Garden of Grind, n = normal GTNH (turn GoG off) [g/n]' @('g', 'n'))]
+if ($world -eq 'normal') { Write-Host "  $NORMAL_NOTE" -ForegroundColor Yellow }
 $pollution = (Ask 'Turn OFF GregTech pollution? [y/n]' @('y', 'n')) -eq 'y'
 Write-Host 'Thaumcraft research: h = hard (GTNH default), e = easy (buy it with research points), k = keep as it is'
 $research = @{ h = 'hard'; e = 'easy'; k = '' }[(Ask 'Thaumcraft research? [h/e/k]' @('h', 'e', 'k'))]
@@ -879,7 +896,7 @@ Write-Host ''
 
 # 1) Check everything first. Nothing is changed in this step.
 Write-Host "=== Checking files (nothing is changed yet) ===`n"
-$check = Get-Check $root $pollution $research $su $claim $load
+$check = Get-Check $root $world $pollution $research $su $claim $load
 foreach ($f in $check.Files) {
     if ($f.State -eq 'missing') {
         Write-Host "[MISSING FILE] $($f.Rel)" -ForegroundColor Red

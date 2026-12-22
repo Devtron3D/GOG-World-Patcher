@@ -21,37 +21,38 @@ import shutil
 import sys
 import time
 
-# file -> list of (category, key, value)
+# file -> list of (category, key, Garden of Grind value, normal GTNH value)
+# The normal values are the ones GTNH 2.9.0 to 2.9.3 ship with.
 CHANGES = {
     "GregTech/WorldGeneration.cfg": [
-        ("endasteroids", "B:generateEndAsteroids", "false"),
+        ("endasteroids", "B:generateEndAsteroids", "false", "true"),
     ],
     "hodgepodge.cfg": [
-        ("tweaks", "B:disableChunkTerrainGeneration", "true"),
-        ("tweaks", "B:disableWorldTypeChunkPopulation", "true"),
-        ("tweaks", "B:disableModdedChunkPopulation", "false"),
+        ("tweaks", "B:disableChunkTerrainGeneration", "true", "false"),
+        ("tweaks", "B:disableWorldTypeChunkPopulation", "true", "false"),
+        ("tweaks", "B:disableModdedChunkPopulation", "false", "false"),
     ],
     "Natura.cfg": [
-        ("disabler", 'B:"Generate Ash Clouds"', "false"),
-        ("disabler", 'B:"Generate Dark Clouds"', "false"),
-        ("disabler", 'B:"Generate Overworld Clouds"', "false"),
-        ("disabler", 'B:"Generate Sulfur Clouds"', "false"),
-        ("disabler", 'B:"Generate Thornvines"', "false"),
+        ("disabler", 'B:"Generate Ash Clouds"', "false", "true"),
+        ("disabler", 'B:"Generate Dark Clouds"', "false", "true"),
+        ("disabler", 'B:"Generate Overworld Clouds"', "false", "false"),
+        ("disabler", 'B:"Generate Sulfur Clouds"', "false", "true"),
+        ("disabler", 'B:"Generate Thornvines"', "false", "true"),
     ],
     "Thaumcraft.cfg": [
-        ("world_generation", "B:generate_aura_nodes", "false"),
-        ("world_generation", "B:generate_structures", "false"),
+        ("world_generation", "B:generate_aura_nodes", "false", "true"),
+        ("world_generation", "B:generate_structures", "false", "true"),
     ],
     "TinkersConstruct.cfg": [
-        ("dimblacklist", "B:slimeIslGenDim0", "false"),
+        ("dimblacklist", "B:slimeIslGenDim0", "false", "true"),
     ],
     "witchery.cfg": [
-        ("general", "B:GenerateCovens", "false"),
-        ("general", "B:GenerateHobgoblinHuts", "false"),
-        ("general", "B:GenerateShacks", "false"),
-        ("general", "B:GenerateWickerMen", "false"),
-        ("general", "B:GenerateWitchHuts", "false"),
-        ("general", "B:GenerateApothecaries", "true"),  # keep TRUE (clay trade)
+        ("general", "B:GenerateCovens", "false", "true"),
+        ("general", "B:GenerateHobgoblinHuts", "false", "true"),
+        ("general", "B:GenerateShacks", "false", "true"),
+        ("general", "B:GenerateWickerMen", "false", "true"),
+        ("general", "B:GenerateWitchHuts", "false", "true"),
+        ("general", "B:GenerateApothecaries", "true", "true"),  # keep TRUE (clay trade)
     ],
 }
 
@@ -401,9 +402,13 @@ def main():
         sys.exit(1)
     print(f"Using config folder: {root}\n")
 
-    print("This sets up Garden of Grind (GoG) world generation.")
+    print("This turns Garden of Grind (GoG) world generation on or off.")
     print("Made for GTNH version 2.9. Other versions may use different setting names.\n")
-    targets = dict(CHANGES)
+    normal = ask("World: g = Garden of Grind, n = normal GTNH (turn GoG off) [g/n] ", ["g", "n"]) == "n"
+    if normal:
+        print("  Turning GoG off only affects new chunks: chunks that already exist stay as they are.")
+    targets = {rel: [(cat, key, off if normal else on) for cat, key, on, off in changes]
+               for rel, changes in CHANGES.items()}
     if ask("Turn OFF GregTech pollution? [y/n] ", ["y", "n"]) == "y":
         targets[POLLUTION_CFG] = POLLUTION_CHANGES
     print("Thaumcraft research: h = hard (GTNH default), e = easy (buy it with research points), k = keep as it is")
