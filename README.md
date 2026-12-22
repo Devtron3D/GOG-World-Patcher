@@ -17,11 +17,11 @@ Both versions do exactly the same thing. If the script can't find your configs, 
 
 1. **Asks** whether to turn off pollution and set up ServerUtilities claiming (default 5000 claimed and 5000 loaded chunks per player, max 30000).
 2. **Checks** every file and setting without changing anything. If something is missing, it lists it and lets you quit with no changes.
-3. **Asks before changing each file**, and saves a `.bak` backup of every file it changes.
+3. **Asks before changing each file**, and saves a `.bak` backup of every file it changes. Running it again never overwrites an earlier backup: later ones get the date and time in the name, like `Natura.cfg.20260131-184500.bak`.
 
 If a file can't be written (locked, read-only, or the game is running), it stops, shows which files were already changed, and leaves the rest untouched.
 
-**To undo:** delete the changed file and remove `.bak` from the backup's name.
+**To undo:** delete the changed file and rename its backup to the original name. The plain `.bak` is the oldest backup, from before the first change; dated ones are from later runs.
 
 ## Changes
 
