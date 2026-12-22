@@ -24,7 +24,17 @@ It can also:
 
 - **Undo last run** puts your files back as they were. Click it again to go back one more run. It can't undo runs made with the Python version.
 - **Normal GTNH** turns GoG off by setting its world settings back to the GTNH defaults. It works even without backups, and leaves your other choices alone.
-- **By hand:** every changed file has a `.bak` backup next to it. Delete the changed file and rename the backup to the original name. If there are several, the one without a date is the oldest.
+
+### Restore from a backup
+
+Before changing a file, the patcher saves a copy of it in the same folder, so you can always put your old settings back yourself. This works for the Python version too.
+
+1. Close Minecraft.
+2. Find the backup next to the changed file, for example `Natura.cfg.bak` in `.minecraft/config`. The files are listed under [Every setting it changes](#every-setting-it-changes).
+3. Delete the changed file (`Natura.cfg`).
+4. Rename the backup to the original name (`Natura.cfg.bak` → `Natura.cfg`).
+
+If a file has several backups, the one without a date is the oldest. Later ones have the date and time in the name, like `Natura.cfg.20260131-184500.bak`.
 
 ## Good to know
 
@@ -33,8 +43,10 @@ It can also:
 - If you set up chunk claiming: the limits add up across a team, loaded chunks keep running while players are offline, and thousands of them will slow the game down.
 - Prefer text questions on Windows? Run `gtnh_gog_config.cmd /text`.
 
+## Every setting it changes
+
 <details>
-<summary><b>Every setting it changes</b></summary>
+<summary>Show the list</summary>
 
 <br>
 
