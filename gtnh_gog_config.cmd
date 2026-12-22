@@ -342,16 +342,24 @@ function Write-Cfg($path, $newLines) {
         $raw = Read-Text $path
         if (-not $raw.Contains("`r`n")) { $eol = "`n" }   # keep the file's own line endings
         $bak = Get-BackupPath $path
-        Copy-Item -LiteralPath $path -Destination $bak
     } else {
         [void](New-Item -ItemType Directory -Force -Path (Split-Path $path -Parent))
     }
     try {
+        if ($bak) { Copy-Item -LiteralPath $path -Destination $bak }
         [System.IO.File]::WriteAllBytes($path, $LATIN1.GetBytes(($newLines -join $eol) + $eol))
     } catch {
         $err = $_
-        # Nothing was written: the backup is just a copy, so don't leave it behind.
-        try { if ($bak -and (Get-Hash $path) -eq (Get-Hash $bak)) { Remove-Item -LiteralPath $bak -Force } } catch { }
+        # Restore the file and remove its unneeded backup. If that fails, keep
+        # the backup: it may be the only good copy.
+        try {
+            if ($bak) {
+                if ((Read-Text $path) -cne $raw) { [System.IO.File]::WriteAllBytes($path, $LATIN1.GetBytes($raw)) }
+                if (Test-Path -LiteralPath $bak) { Remove-Item -LiteralPath $bak -Force }
+            } elseif (Test-Path -LiteralPath $path) {
+                Remove-Item -LiteralPath $path -Force
+            }
+        } catch { }
         throw $err
     }
     return $bak
@@ -707,7 +715,8 @@ function Update-Window {
         return
     }
     $ui.Root = $root
-    $ui.BtnUndo.IsEnabled = $null -ne (Get-Undo $root)
+    # If the undo list can't be read right now, clicking the button explains why.
+    $ui.BtnUndo.IsEnabled = try { (Read-Runs $root).Count -gt 0 } catch { $true }
 
     $claim = ConvertTo-Chunks $ui.TxtClaim.Text
     $load = ConvertTo-Chunks $ui.TxtLoad.Text
@@ -777,7 +786,11 @@ function Invoke-ApplyClick {
 
 function Invoke-UndoClick {
     if (-not $ui.Root) { return }
-    $undo = Get-Undo $ui.Root
+    try { $undo = Get-Undo $ui.Root } catch {
+        $msg = "Could not check the last run:`n$($_.Exception.GetBaseException().Message)`n`nClose Minecraft and any program using the file, then click Undo last run again."
+        [void](Show-Box $msg 'OK' 'Error')
+        return
+    }
     if ($null -eq $undo) { [void](Update-Window); return }
     $q = "Undo the run from $($undo.Run.Time)?`n`nThis puts back $(Format-Count $undo.Files.Count 'file') as before that run. Close Minecraft first."
     $edited = @($undo.Files | Where-Object { $_.Edited }).Count
@@ -979,12 +992,14 @@ foreach ($t in $todo) {
     }
 }
 
+$skipped = $todo.Count - $done
 Write-Host "`nDone. $done file(s) changed."
+if ($skipped -gt 0) { Write-Host "$skipped file(s) were skipped and still have their old settings." -ForegroundColor Yellow }
 if ($problems.Count -gt 0) {
     Show-Problems $problems
     Pause-End
     exit 1
 }
-Write-Host 'All settings found and set. No problems.' -ForegroundColor Green
+if ($skipped -eq 0) { Write-Host 'All settings found and set. No problems.' -ForegroundColor Green }
 Pause-End
 exit 0
