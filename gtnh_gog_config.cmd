@@ -715,7 +715,8 @@ function Update-Window {
         return
     }
     $ui.Root = $root
-    $ui.BtnUndo.IsEnabled = (Read-Runs $root).Count -gt 0
+    # If the undo list can't be read right now, clicking the button explains why.
+    $ui.BtnUndo.IsEnabled = try { (Read-Runs $root).Count -gt 0 } catch { $true }
 
     $claim = ConvertTo-Chunks $ui.TxtClaim.Text
     $load = ConvertTo-Chunks $ui.TxtLoad.Text
@@ -785,7 +786,11 @@ function Invoke-ApplyClick {
 
 function Invoke-UndoClick {
     if (-not $ui.Root) { return }
-    $undo = Get-Undo $ui.Root
+    try { $undo = Get-Undo $ui.Root } catch {
+        $msg = "Could not check the last run:`n$($_.Exception.GetBaseException().Message)`n`nClose Minecraft and any program using the file, then click Undo last run again."
+        [void](Show-Box $msg 'OK' 'Error')
+        return
+    }
     if ($null -eq $undo) { [void](Update-Window); return }
     $q = "Undo the run from $($undo.Run.Time)?`n`nThis puts back $(Format-Count $undo.Files.Count 'file') as before that run. Close Minecraft first."
     $edited = @($undo.Files | Where-Object { $_.Edited }).Count
