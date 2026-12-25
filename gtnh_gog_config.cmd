@@ -528,28 +528,86 @@ function Test-Server($root) {
     return $dir -and (Test-Path -LiteralPath (Join-Path $dir 'server.properties') -PathType Leaf)
 }
 
-# The settings count for every world of an instance or server. Returns a warning if that
+# Is Garden of Grind on in this hodgepodge.cfg? gog, normal, or '' if the file isn't there.
+function Get-FileWorld($path) {
+    if (-not $path -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { return '' }
+    $terrain = @($CHANGES['hodgepodge.cfg'] | Where-Object { $_.Key -eq 'B:disableChunkTerrainGeneration' })
+    # [-1]: if the line is repeated, the last one counts.
+    if (@((Get-Plan $path $terrain $false).Items)[-1].Status -eq 'OK') { return 'gog' }
+    return 'normal'
+}
+
+function Get-World($root) { return Get-FileWorld (Resolve-Rel $root 'hodgepodge.cfg') }
+
+# The names of the worlds in an instance or server.
+function Get-WorldNames($root) {
+    $dir = Split-Path $root -Parent
+    if (-not $dir) { return }
+    if (-not (Test-Server $root)) { $dir = Join-Path $dir 'saves' }
+    if (-not (Test-Path -LiteralPath $dir -PathType Container)) { return }
+    Get-ChildItem -LiteralPath $dir -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'level.dat') -PathType Leaf } | ForEach-Object { $_.Name }
+}
+
+# The settings count for every world of an instance or server. Returns a note if that
 # matters for worlds that are there already, or ''.
 function Get-WorldWarning($root, $world) {
-    $server = Test-Server $root
-    $dir = Split-Path $root -Parent
-    if (-not $dir) { return '' }
-    if (-not $server) { $dir = Join-Path $dir 'saves' }
-    if (-not (Test-Path -LiteralPath $dir -PathType Container)) { return '' }
-    $names = @(Get-ChildItem -LiteralPath $dir -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'level.dat') -PathType Leaf } | ForEach-Object { $_.Name })
-    $path = Resolve-Rel $root 'hodgepodge.cfg'
-    if ($names.Count -eq 0 -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { return '' }
+    $names = @(Get-WorldNames $root)
+    $is = Get-World $root
+    if ($names.Count -eq 0 -or -not $is) { return '' }
     $gog = $world -ne 'normal'
-    $terrain = @($CHANGES['hodgepodge.cfg'] | Where-Object { $_.Key -eq 'B:disableChunkTerrainGeneration' })
-    $isGog = @((Get-Plan $path $terrain $false).Items)[-1].Status -eq 'OK'
     # Nothing new for these worlds, unless several of them share Garden of Grind.
-    if ($gog -eq $isGog -and -not ($gog -and $names.Count -gt 1)) { return '' }
+    if ($gog -eq ($is -eq 'gog') -and -not ($gog -and $names.Count -gt 1)) { return '' }
     $list = ($names | Select-Object -First 3) -join ', '
     if ($names.Count -gt 3) { $list += " and $($names.Count - 3) more" }
     $which = if ($names.Count -eq 1) { "the world already here ($list)" } else { "all $($names.Count) worlds already here ($list)" }
     $new, $other = if ($gog) { 'empty', 'normal worlds' } else { 'normal', 'Garden of Grind worlds' }
-    $place = if ($server) { 'on a separate server' } else { 'in a separate instance' }
+    $place = if (Test-Server $root) { 'on a separate server' } else { 'in a separate instance' }
     return "Also counts for $($which): new chunks there will be $new. Keep $other $place."
+}
+
+# Switching Garden of Grind on or off changes the new land in worlds that are there already,
+# and undo can't fix land that was created since. Returns what to tell the user before that
+# happens, or '' if no world is affected.
+function Get-WorldRisk($root, $world) {
+    $names = @(Get-WorldNames $root)
+    $is = Get-World $root
+    $gog = $world -ne 'normal'
+    if ($names.Count -eq 0 -or -not $is -or $gog -eq ($is -eq 'gog')) { return '' }
+    $list = @($names | Select-Object -First 8 | ForEach-Object { "  - $_" })
+    if ($names.Count -gt 8) { $list += "  ... and $($names.Count - 8) more" }
+    $server = Test-Server $root
+    $out = "You already have $(Format-Count $names.Count 'world') here:`n`n$($list -join "`n")`n`n"
+    if ($gog) {
+        $out += "With Garden of Grind on, new land you explore there will be empty too. Undo can't bring that land back.`n`n"
+        $out += "That is fine for Garden of Grind worlds, and for worlds you don't play here any more. To keep a normal world safe, stop here, "
+        $out += if ($server) { 'set up a separate server and use the patcher there.' } else { 'make a copy of GTNH in your launcher and use the patcher on the copy.' }
+    } else {
+        $out += "With Garden of Grind off, new land you explore there will be normal, with ground, ores and structures. Undo can't make that land empty again.`n`n"
+        $out += "That is fine for normal worlds, and for worlds you don't play here any more. To keep a Garden of Grind world safe, stop here and use a separate "
+        $out += if ($server) { 'server for normal worlds.' } else { 'copy of GTNH for normal worlds.' }
+    }
+    return $out
+}
+
+# What to do after a run, one step per line. $was is what Get-World said before the run.
+function Get-NextSteps($root, $was, $world) {
+    $is = Get-World $root
+    $server = Test-Server $root
+    if (-not $is) { return "Start $(if ($server) { 'the server once, stop it' } else { 'the game once, close it' }) and run this again, because an important file is missing." }
+    if ($is -eq $was) {
+        $go = if ($server) { 'You can start the server now.' } else { 'You can start the game now.' }
+        if ($world -eq 'chaos') { $go += ' Parts of the End you already visited stay empty, so look somewhere new.' }
+        return $go
+    }
+    $start = if ($server) { 'Start the server with a new world' } else { 'Start the game and create a new world' }
+    if ($is -eq 'normal') { return "$start. Land that is already there stays as it is." }
+    if (@(Get-WorldNames $root).Count -gt 0) { $start += ', or go on with a Garden of Grind world you already have' }
+    $who = if ($server) { 'players' } else { 'you' }
+    return @(
+        "$start.",
+        "In a new world $who fall and die at first. That is normal: the grave leaves dirt to stand on.",
+        'After every GTNH update, run this again before you play. Updates turn Garden of Grind off.'
+    )
 }
 
 # The name of the instance a config folder belongs to, and the folder that instance is in.
@@ -966,10 +1024,10 @@ $XAML = @'
         <TextBlock Style="{StaticResource Head}"><Run Text="World"/><Run Text="  For every world in this folder, new chunks only" FontSize="12" FontWeight="Normal" Foreground="{DynamicResource Soft}"/></TextBlock>
         <Border Style="{StaticResource Box}">
           <StackPanel>
-            <RadioButton Name="RadGog" GroupName="World" IsChecked="True" AutomationProperties.Name="World: Garden of Grind">
+            <RadioButton Name="RadGog" GroupName="World" AutomationProperties.Name="World: Garden of Grind">
               <StackPanel><AccessText Text="_Garden of Grind"/><TextBlock Style="{StaticResource Note}" Text="Empty skyblock world"/></StackPanel>
             </RadioButton>
-            <StackPanel Name="RowChaos" Margin="28,0,0,0">
+            <StackPanel Name="RowChaos" Margin="28,0,0,0" Visibility="Collapsed">
               <CheckBox Name="ChkChaos" AutomationProperties.Name="Let Chaos Islands generate"
                         AutomationProperties.HelpText="For Chaos Crystals, late in the game. Ore asteroids will then generate in space too.">
                 <StackPanel><AccessText Text="Let Chaos _Islands generate"/><TextBlock Style="{StaticResource Note}" Text="For Chaos Crystals, late in the game. Ore asteroids will then generate in space too."/></StackPanel>
@@ -978,7 +1036,7 @@ $XAML = @'
             <RadioButton Name="RadNormal" GroupName="World" AutomationProperties.Name="World: normal GTNH, turn Garden of Grind off">
               <StackPanel><AccessText Text="_Normal GTNH"/><TextBlock Style="{StaticResource Note}" Text="Standard world generation. Turns Garden of Grind off."/></StackPanel>
             </RadioButton>
-            <DockPanel Name="RowWorlds" Margin="0,4,0,4">
+            <DockPanel Name="RowWorlds" Margin="0,4,0,4" Visibility="Collapsed">
               <TextBlock Style="{StaticResource Icon}" Text="&#xE7BA;" FontSize="16" Foreground="{DynamicResource warn}" Margin="1,1,11,0" VerticalAlignment="Top"/>
               <TextBlock Name="TxtWorlds" Style="{StaticResource Note}" Foreground="{DynamicResource Ink}"/>
             </DockPanel>
@@ -1238,6 +1296,7 @@ function Update-Window {
     $root = if ($folder) { try { Resolve-ConfigDir $folder } catch { $null } }
     $ui.Root = $root
     Show-Folder $root
+    Show-Part $ui.RowWorlds $false
     # If the undo list can't be read right now, clicking the button explains why.
     $canUndo = if ($root) { try { (Read-Runs $root).Count -gt 0 } catch { $true } } else { $false }
     $ui.BtnUndo.IsEnabled = $canUndo
@@ -1258,10 +1317,16 @@ function Update-Window {
         if ($ui.OptionsFor -ne $root) {
             $ui.RadServer.IsChecked = $isServer
             $ui.RadSingle.IsChecked = -not $isServer
+            $ui.RadGog.IsChecked = $ui.RadNormal.IsChecked = $false
             $ui.OptionsFor = $root
             $ui.Reload = $true
         }
         if ($ui.Reload) {
+            $set = Get-World $root
+            if ($set) {   # if it is unknown, the user has to choose
+                $ui.RadGog.IsChecked = $set -eq 'gog'
+                $ui.RadNormal.IsChecked = $set -eq 'normal'
+            }
             $ui.ChkChaos.IsChecked = Test-Chaos $root
             $set = Get-Current $root $RESEARCH_CFG $RESEARCH_CHANGES
             $ui.RadHard.IsChecked = $set -eq 'hard'
@@ -1283,9 +1348,10 @@ function Update-Window {
     }
     $research = if ($ui.RadEasy.IsChecked) { 'easy' } elseif ($ui.RadHard.IsChecked) { 'hard' } else { '' }
     $pollution = if ($null -eq $ui.ChkPollution.IsChecked) { '' } elseif ($ui.ChkPollution.IsChecked) { 'on' } else { 'off' }
-    $world = if ($ui.RadNormal.IsChecked) { 'normal' } elseif ($ui.ChkChaos.IsChecked) { 'chaos' } else { 'gog' }
+    $world = if ($ui.RadNormal.IsChecked) { 'normal' } elseif (-not $ui.RadGog.IsChecked) { '' } elseif ($ui.ChkChaos.IsChecked) { 'chaos' } else { 'gog' }
+    $ui.World = $world
     $server = [bool]$ui.RadServer.IsChecked
-    Show-Part $ui.RowChaos ($world -ne 'normal')
+    Show-Part $ui.RowChaos ($world -in 'gog', 'chaos')
     foreach ($r in 'Vip', 'Admin') { Show-Part $ui["Row$r"] ($server -and (-not $now -or $now.Ranks.Contains($r.ToLower()))) }
     Show-Part $ui.ChkOffline $server
     $ui.TxtWho.Text = if ($server) { 'Players' } else { 'Everyone' }
@@ -1300,6 +1366,10 @@ function Update-Window {
         elseif ($mixed) { 'VIPs and admins differ now. New limits count for all.' }
         else { 'One for everyone, also on LAN' }
 
+    if (-not $world) {
+        Set-Status 'warn' 'Choose Garden of Grind or normal GTNH' 'The patcher could not find out which one is on now.'
+        return
+    }
     $typed = Read-Limits $now
     if ($typed.Bad) {
         Set-Status 'bad' 'Check the chunk limits' "Enter whole numbers from 0 to $MAX_CHUNKS."
@@ -1310,32 +1380,33 @@ function Update-Window {
         return
     }
     $ui.BtnPreview.IsEnabled = $true
-    $changes = 0
-    foreach ($t in $check.Todo) { $changes += $t.Count }
-    $what = "$(Format-Count $changes 'change') in $(Format-Count $check.Todo.Count 'file')"
+    # Not called $changes: names ignore case, so that would hide $CHANGES from Get-World.
+    $total = 0
+    foreach ($t in $check.Todo) { $total += $t.Count }
+    $what = "$(Format-Count $total 'change') in $(Format-Count $check.Todo.Count 'file')"
     $ui.Preview = [pscustomobject]@{
-        Title = if ($changes -gt 0) { $what } else { 'Nothing will be changed' }
+        Title = if ($total -gt 0) { $what } else { 'Nothing will be changed' }
         Text  = Format-Preview $check
         Details = Format-Details $check
     }
     if ($check.Problems.Count -gt 0) {
         $missing = "$(Format-Count $check.Problems.Count 'item') not found"
         $why = 'Click Preview to see what is missing. Starting the game once and closing it often fixes this.'
-        if ($changes -gt 0) { Set-Status 'warn' "$what ready, but $missing" "$why Apply asks you first, then changes only what was found." }
+        if ($total -gt 0) { Set-Status 'warn' "$what ready, but $missing" "$why Apply asks you first, then changes only what was found." }
         else { Set-Status 'warn' "Nothing to change, but $missing" $why }
-    } elseif ($changes -gt 0) {
+    } elseif ($total -gt 0) {
         # One line each, so the buttons below stay where they are.
         $hint = if ($isServer) { 'Stop the server first. ' } else { 'Close Minecraft first. ' }
-        $hint += switch ($world) {
-            'normal' { 'Chunks that already exist stay as they are.' }
-            'chaos' { 'Parts of the End you already visited stay empty.' }
-            default { 'Every changed file is backed up.' }
-        }
+        $hint += if ($world -eq 'chaos') { 'Parts of the End you already visited stay empty.' }
+            elseif ($world -eq 'normal' -and (Get-World $root) -eq 'gog') { 'Chunks that already exist stay as they are.' }
+            else { 'Every changed file is backed up.' }
         Set-Status 'ready' "Ready: $what" $hint
+    } elseif ($world -eq 'normal') {
+        Set-Status 'ready' 'Garden of Grind is off' 'To turn it on, choose Garden of Grind above, then click Apply.'
     } else {
-        Set-Status 'good' 'Already set up' 'Everything selected here is already set correctly.'
+        Set-Status 'good' 'Garden of Grind is on' 'Nothing to change. After every GTNH update, run this again before you play.'
     }
-    $ui.BtnApply.IsEnabled = $changes -gt 0
+    $ui.BtnApply.IsEnabled = $total -gt 0
     return $check
 }
 
@@ -1371,6 +1442,15 @@ function Show-UndoError($run) {
 function Invoke-ApplyClick {
     $check = Update-Window   # check again, in case a file changed in the meantime
     if ($null -eq $check -or $check.Todo.Count -eq 0) { return }
+    $was = Get-World $ui.Root
+    $risk = Get-WorldRisk $ui.Root $ui.World
+    if ($risk) {
+        $onOff = if ($ui.World -eq 'normal') { 'off' } else { 'on' }
+        if ((Show-Box "$risk`n`nTurn $onOff Garden of Grind here?" 'YesNo' 'Warning' 'No') -ne 'Yes') {
+            Set-Status 'warn' 'Stopped: nothing was changed' 'Your worlds stay as they were.'
+            return
+        }
+    }
     if ($check.Problems.Count -gt 0) {
         $missing = @(Get-Missing $check)
         $q = "Could not be found:`n`n" + (($missing | Select-Object -First 12 | ForEach-Object { "  - $_" }) -join "`n")
@@ -1399,9 +1479,11 @@ function Invoke-ApplyClick {
     $ui.Reload = $true
     $after = Update-Window
     if ($after -and $after.Todo.Count -eq 0) {
-        $hint = 'Backups were saved next to them. You can close this window and start the game.'
-        if ($after.Problems.Count -eq 0) { Set-Status 'good' "Done: $(Format-Count $done 'file') changed" $hint }
-        else { Set-Status 'warn' "Done: $(Format-Count $done 'file') changed, $(Format-Count $after.Problems.Count 'item') not found and skipped" $hint }
+        $is = Get-World $ui.Root
+        $title = if ($is -eq $was) { "Done: $(Format-Count $done 'file') changed" } elseif ($is -eq 'gog') { 'Done: Garden of Grind is on' } else { 'Done: Garden of Grind is off' }
+        $hint = @(Get-NextSteps $ui.Root $was $ui.World) -join "`n"
+        if ($after.Problems.Count -eq 0) { Set-Status 'good' $title $hint }
+        else { Set-Status 'warn' "$title, $(Format-Count $after.Problems.Count 'item') not found and skipped" $hint }
     }
     Show-UndoError $run
 }
@@ -1419,7 +1501,17 @@ function Invoke-UndoClick {
     if ($edited -gt 0) {
         $q += "`n`n$(Format-Count $edited 'file') changed after that run, by the game or by you. The current version will be kept as an extra .bak file."
     }
-    if ((Show-Box $q 'YesNo' 'Question') -ne 'Yes') { return }
+    # Putting hodgepodge.cfg back can switch Garden of Grind too.
+    $old = $undo.Files | Where-Object { $_.Entry.RelKey -eq 'hodgepodge.cfg' -and $_.Backup -and -not $_.Lost } | Select-Object -First 1
+    $world = if ($old) { Get-FileWorld $old.Backup } else { '' }
+    $risk = if ($world) { Get-WorldRisk $undo.Root $world } else { '' }
+    $icon, $default = 'Question', 'None'
+    if ($risk) {
+        $onOff = if ($world -eq 'normal') { 'off' } else { 'on' }
+        $q += "`n`nThis turns Garden of Grind $onOff. $risk`n`nUndo the run anyway?"
+        $icon, $default = 'Warning', 'No'
+    }
+    if ((Show-Box $q 'YesNo' $icon $default) -ne 'Yes') { return }
     try { $lost = Invoke-Undo $undo } catch {
         $msg = "Could not put back every file:`n$($_.Exception.GetBaseException().Message)`n`nClose Minecraft and any program using the file, then click Undo last run again."
         $ui.Reload = $true
@@ -1465,7 +1557,7 @@ function New-PatcherWindow {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
     $win = New-Window $XAML
     $win.MaxHeight = [Windows.SystemParameters]::WorkArea.Height   # on a small screen the options scroll
-    $u = @{ Win = $win; Root = $null; OptionsFor = $null; Reload = $false; Preview = $null; EditFolder = $false; Loading = $false; Timer = [Windows.Threading.DispatcherTimer]::new() }
+    $u = @{ Win = $win; Root = $null; World = ''; OptionsFor = $null; Reload = $false; Preview = $null; EditFolder = $false; Loading = $false; Timer = [Windows.Threading.DispatcherTimer]::new() }
     foreach ($n in 'BtnEdit', 'TxtName', 'TxtPath', 'RowFolder', 'BtnFolder', 'TxtFolder', 'RadGog', 'RadNormal', 'RowChaos', 'ChkChaos',
                    'ChkPollution', 'TxtPollution', 'RadHard', 'RadEasy', 'TxtResearch', 'RowWorlds', 'TxtWorlds',
                    'RadSingle', 'RadServer', 'TxtLimits', 'TxtWho', 'TxtClaim', 'TxtLoad', 'RowVip', 'TxtClaimVip', 'TxtLoadVip',
@@ -1529,6 +1621,8 @@ Write-Host "Made for GTNH version 2.9. Other versions may use different setting 
 Write-Host "IMPORTANT: Minecraft / the server must be CLOSED while you run this." -ForegroundColor Yellow
 Write-Host "If it is running, it can save its old settings over these files when it exits.`n" -ForegroundColor Yellow
 
+$was = Get-World $root
+if ($was) { Write-Host "Right now, Garden of Grind is $(if ($was -eq 'gog') { 'ON' } else { 'OFF' }) in this folder.`n" }
 $world = @{ g = 'gog'; n = 'normal' }[(Ask 'World: g = Garden of Grind, n = normal GTNH (turn GoG off) [g/n]' @('g', 'n'))]
 if ($world -eq 'normal') { Write-Host "  $NORMAL_NOTE" -ForegroundColor Yellow }
 else {
@@ -1539,8 +1633,19 @@ else {
         Write-Host "  $CHAOS_NOTE" -ForegroundColor Yellow
     }
 }
-$warning = Get-WorldWarning $root $world
-if ($warning) { Write-Host "  NOTE: $warning" -ForegroundColor Yellow }
+$risk = Get-WorldRisk $root $world
+if ($risk) {
+    Write-Host "`n$risk`n" -ForegroundColor Yellow
+    $onOff = if ($world -eq 'normal') { 'off' } else { 'on' }
+    if ((Ask "Turn $onOff Garden of Grind here? [y/n]" @('y', 'n')) -ne 'y') {
+        Write-Host 'Stopped. Nothing was changed.'
+        Pause-End
+        exit 1
+    }
+} else {
+    $warning = Get-WorldWarning $root $world
+    if ($warning) { Write-Host "  NOTE: $warning" -ForegroundColor Yellow }
+}
 $pollution = @{ y = 'off'; n = '' }[(Ask 'Turn OFF GregTech pollution? [y/n]' @('y', 'n'))]
 Write-Host 'Thaumcraft research: h = hard (GTNH default), e = easy (buy it with research points), k = keep as it is'
 $research = @{ h = 'hard'; e = 'easy'; k = '' }[(Ask 'Thaumcraft research? [h/e/k]' @('h', 'e', 'k'))]
@@ -1659,11 +1764,12 @@ foreach ($t in $todo) {
 $skipped = $todo.Count - $done
 Write-Host "`nDone. $done file(s) changed."
 if ($skipped -gt 0) { Write-Host "$skipped file(s) were skipped and still have their old settings." -ForegroundColor Yellow }
-if ($problems.Count -gt 0) {
-    Show-Problems $problems
-    Pause-End
-    exit 1
+if ($problems.Count -gt 0) { Show-Problems $problems }
+elseif ($skipped -eq 0) { Write-Host 'All settings found and set. No problems.' -ForegroundColor Green }
+if ($done -gt 0) {
+    Write-Host "`nWhat to do now:"
+    foreach ($step in @(Get-NextSteps $root $was $world)) { Write-Host "  - $step" }
 }
-if ($skipped -eq 0) { Write-Host 'All settings found and set. No problems.' -ForegroundColor Green }
 Pause-End
+if ($problems.Count -gt 0) { exit 1 }
 exit 0

@@ -17,10 +17,18 @@ It can also:
 2. Open [`gtnh_gog_config.cmd`](gtnh_gog_config.cmd), click **Download raw file**, and put it in your instance folder (the one with `.minecraft` in it).
 3. Double-click it. There is nothing to install. If Windows shows "Windows protected your PC", click **More info → Run anyway**. If it says Smart App Control blocked the file, [unblock it first](#blocked-by-smart-app-control).
 4. Check that it found your game folder. If not, use **Change folder** and **Browse** to pick your instance folder, or your [server's folder](#single-player-and-servers).
-5. Choose what you want. The **Extras** show what is set now. Click **Preview** to see the full list first, then click **Apply**. Leave the black window in the taskbar open; it closes by itself.
-6. Start the game and create a new world. Only new chunks are affected, but in **every** world of that instance, so [keep GoG and normal worlds apart](#single-player-and-servers).
+5. Choose what you want. The window starts with what is set now. Click **Preview** to see the full list first, then click **Apply**. If it asks about worlds you already have, read that carefully: [undo can't repair a world](#single-player-and-servers). Leave the black window in the taskbar open; it closes by itself.
+6. Start the game and **create a new world**. In Garden of Grind you fall and die at first. [That is normal](#your-first-minutes).
 
 **Linux or macOS:** use [`gtnh_gog_config.py`](gtnh_gog_config.py) instead. It needs [Python 3](https://www.python.org/downloads/) and asks the same questions as text. Put it in your instance folder and run `python3 gtnh_gog_config.py`. If it can't find your settings files, add the folder: `python3 gtnh_gog_config.py "path/to/your/instance"`.
+
+### Your first minutes
+
+A Garden of Grind world has no ground, so you fall and die right away. Nothing is broken: your grave appears with dirt under it. Keep going until there is enough dirt to stand on. The [Garden of Grind guide](https://github.com/OrderedSet86/garden-of-grind-doc/blob/master/pages/reaching_lv.md) explains what to do next.
+
+### After every GTNH update
+
+Updating GTNH replaces its settings, and that turns Garden of Grind off. Run the patcher again **before you open your world**. Otherwise normal land appears in your empty world, and that can't be undone.
 
 ### Blocked by Smart App Control
 
@@ -34,7 +42,9 @@ Only do this with a copy you downloaded from this page. You don't need to turn S
 
 ## Single player and servers
 
-**The settings count for a whole instance, not for one world.** With GoG on, new chunks are empty in every world you open there, also in your normal ones. Chunks you already explored stay as they are. Use a separate instance for GoG. The patcher warns you if there are worlds it would affect.
+**The settings count for a whole instance, not for one world.** With GoG on, new chunks are empty in every world you open there, also in your normal ones. Chunks you already explored stay as they are. Use a separate instance for GoG: in Prism Launcher, right-click GTNH and choose **Copy**, then use the patcher on the copy.
+
+If you already have worlds, the patcher names them and asks before it turns GoG on or off. **Undo last run** puts the settings back, but it can't change land that was created in the meantime.
 
 **Chunk limits** work differently in the two modes. The boxes show the limits set now.
 
