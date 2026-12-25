@@ -2,12 +2,12 @@
 
 Changes [GregTech New Horizons](https://github.com/GTNewHorizons/GT-New-Horizons-Modpack) to **Garden of Grind** (GoG), the skyblock-style challenge, on or off with one click. Made for **GTNH 2.9.3**.
 
-<p><img src="docs/window.png" width="596" alt="The patcher window: pick Garden of Grind or normal GTNH, choose the extra options, then click Apply"></p>
+<p><img src="docs/window.png" width="584" alt="The patcher window: pick Garden of Grind or normal GTNH, choose the extra options, then click Apply"></p>
 
 It can also:
 
 - let Chaos Islands generate late in a GoG run, when you need Chaos Crystals
-- turn off GregTech pollution
+- turn GregTech pollution off or back on
 - make Thaumcraft research hard or easy
 - set how many chunks each player can claim and keep loaded
 
@@ -16,15 +16,15 @@ It can also:
 1. Start GTNH once so its settings files exist, then **close the game**.
 2. Open [`gtnh_gog_config.cmd`](gtnh_gog_config.cmd), click **Download raw file**, and put it in your instance folder (the one with `.minecraft` in it).
 3. Double-click it. There is nothing to install. If Windows shows "Windows protected your PC", click **More info → Run anyway**.
-4. Check that it found your game folder. If not, click **Browse** and pick your instance folder.
-5. Choose what you want. Click **Show what will change** to see the full list first, then click **Apply**. Leave the black window behind it open; it closes by itself.
+4. Check that it found your game folder. If not, use **Change folder** and **Browse** to pick your instance folder.
+5. Choose what you want. The **Extras** show what is set now. Click **Preview** to see the full list first, then click **Apply**. Leave the black window in the taskbar open; it closes by itself.
 6. Start the game and create a new world. Only new chunks are affected, so existing worlds keep what is already there.
 
 **Linux or macOS:** use [`gtnh_gog_config.py`](gtnh_gog_config.py) instead. It needs [Python 3](https://www.python.org/downloads/) and asks the same questions as text. Put it in your instance folder and run `python3 gtnh_gog_config.py`. If it can't find your settings files, add the folder: `python3 gtnh_gog_config.py "path/to/your/instance"`.
 
 ## Undo
 
-- **Undo last run** puts your files back as they were. Click it again to go back one more run. It can't undo runs made with the Python version.
+- **Undo last run** puts your files back as they were. It appears once there is something to undo. Click it again to go back one more run. It can't undo runs made with the Python version.
 - **Normal GTNH** turns GoG off by setting its world settings back to the GTNH defaults. It works even without backups, and leaves your other choices alone.
 
 ### Restore from a backup
@@ -51,11 +51,11 @@ GoG keeps the End empty, so Chaos Islands don't generate either. When you need C
 ## Good to know
 
 - **Used an older version of this patcher?** Run it again. It left mod world generation on, so Ender Comets and ore asteroids could still generate. Already visiting Chaos Islands? Then tick **Let Chaos Islands generate** too.
-- Nothing changes until you click **Apply**, or say yes to a file in the text version. **Show what will change** lists everything Garden of Grind (or your other choices) will switch on, off or set, in plain words. The text version always shows this list first.
+- Nothing changes until you click **Apply**, or say yes to a file in the text version. **Preview** lists everything Garden of Grind (or your other choices) will switch on, off or set, in plain words. Tick **Show file details** for the files and setting names. The text version always shows this list first.
 - If a file can't be written, for example because the game is running, or needs different changes than the ones you were shown, the patcher stops, shows which files it already changed and leaves the rest alone.
 - If a file or setting can't be found, for example on another GTNH version, you get a warning that names it before anything is changed. You can cancel, or skip what is missing and change the rest. Only `hodgepodge.cfg` gets missing settings added.
 - If you set up chunk claiming: the limits add up across a team, loaded chunks keep running while players are offline, and thousands of them will slow the game down.
-- Prefer text questions on Windows? Run `gtnh_gog_config.cmd /text`.
+- Prefer text questions on Windows? Run `gtnh_gog_config.cmd /text`. The text versions can turn pollution off, but not back on.
 
 ## Every setting it changes
 
@@ -80,7 +80,7 @@ Only if you choose them:
 
 | Option | File | Settings |
 |---|---|---|
-| Pollution | `config/GregTech/Pollution.cfg` | `"Activate Pollution"=false` |
+| Pollution | `config/GregTech/Pollution.cfg` | `"Activate Pollution"`: `false` is off, `true` is on (GTNH default) |
 | Thaumcraft research | `config/Thaumcraft.cfg` | `research_difficulty`: `1` is hard (GTNH default), `-1` is easy |
 | Chunk claiming and loading | `serverutilities/serverutilities.cfg` | Ranks, chunk claiming and chunk loading on |
 | | `serverutilities/server/ranks.txt` | Claim and load limits (default 5000 each, max 30000) and `load_offline: true` for `player`, `vip` and `admin` |
