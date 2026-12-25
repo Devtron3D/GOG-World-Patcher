@@ -2,6 +2,8 @@
 
 Changes [GregTech New Horizons](https://github.com/GTNewHorizons/GT-New-Horizons-Modpack) to **Garden of Grind** (GoG), the skyblock-style challenge, on or off with one click. Made for **GTNH 2.9.3**.
 
+**[Download for Windows](https://github.com/Devtron3D/GOG-World-Patcher/releases/latest/download/gtnh_gog_config.cmd)**, then follow the steps under [How to use](#how-to-use).
+
 <p>
 <img src="docs/simple.png" width="400" align="top" alt="The Simple view: pick your game, choose Garden of Grind or normal GTNH, then click Apply">
 <img src="docs/window.png" width="400" align="top" alt="The Advanced view: the same choice, with all the extra options">
@@ -17,13 +19,13 @@ Just want to play? The **Simple** view only asks which game and which world. Wan
 ## How to use
 
 1. Start GTNH once so its settings files exist, then **close the game**.
-2. Open [`gtnh_gog_config.cmd`](gtnh_gog_config.cmd), click **Download raw file**, and save it anywhere, for example on your desktop.
-3. Double-click it. There is nothing to install. If Windows shows "Windows protected your PC", click **More info → Run anyway**. If it says Smart App Control blocked the file, [unblock it first](#blocked-by-smart-app-control).
+2. **[Download the patcher](https://github.com/Devtron3D/GOG-World-Patcher/releases/latest/download/gtnh_gog_config.cmd)**. Most browsers save it in your **Downloads** folder, and it works from there. If your browser warns about the file, choose **Keep**.
+3. Double-click the file `gtnh_gog_config.cmd`. There is nothing to install. If Windows shows "Windows protected your PC", click **More info → Run anyway**. If it says Smart App Control blocked the file, [unblock it first](#blocked-by-smart-app-control).
 4. Check that **Your game** shows the right game. If it is not in the list, choose **Another folder...** and pick your instance folder (the one with `.minecraft` in it), or your [server's folder](#single-player-and-servers).
 5. Choose **Garden of Grind** and click **Apply**. If it asks about worlds you already have, read that carefully: [undo can't repair a world](#single-player-and-servers). Leave the black window in the taskbar open; it closes by itself.
 6. Start the game and **create a new world**. In Garden of Grind you fall and die at first. [That is normal](#your-first-minutes).
 
-**Linux or macOS:** use [`gtnh_gog_config.py`](gtnh_gog_config.py) instead. It needs [Python 3](https://www.python.org/downloads/) and asks the same questions as text. Put it in your instance folder and run `python3 gtnh_gog_config.py`. If it can't find your settings files, add the folder: `python3 gtnh_gog_config.py "path/to/your/instance"`.
+**Linux or macOS:** use [`gtnh_gog_config.py`](https://github.com/Devtron3D/GOG-World-Patcher/releases/latest/download/gtnh_gog_config.py) instead. It needs [Python 3](https://www.python.org/downloads/) and asks the same questions as text. Put it in your instance folder and run `python3 gtnh_gog_config.py`. If it can't find your settings files, add the folder: `python3 gtnh_gog_config.py "path/to/your/instance"`.
 
 ### Simple and Advanced
 
