@@ -31,7 +31,12 @@ CHANGES = {
     "hodgepodge.cfg": [
         ("tweaks", "B:disableChunkTerrainGeneration", "true", "false"),
         ("tweaks", "B:disableWorldTypeChunkPopulation", "true", "false"),
-        ("tweaks", "B:disableModdedChunkPopulation", "false", "false"),
+        ("tweaks", "B:disableModdedChunkPopulation", "true", "false"),
+    ],
+    # disableModdedChunkPopulation should already stop everything below. These stay off
+    # for when Chaos Islands are let in, because that turns mod generation back on.
+    "DraconicEvolution.cfg": [
+        ("general", 'B:"Generate Ender Comets"', "false", "true"),
     ],
     "Natura.cfg": [
         ("disabler", 'B:"Generate Ash Clouds"', "false", "true"),
@@ -56,6 +61,12 @@ CHANGES = {
         ("general", "B:GenerateApothecaries", "true", "true"),  # keep TRUE (clay trade)
     ],
 }
+
+# ---- Optional: let Chaos Islands generate, late in a GoG run (asked at start) ----
+# They come from Draconic Evolution's own generator, so this setting must be
+# false for them. Ore asteroids in the space asteroid belts then generate too.
+CHAOS_CFG = "hodgepodge.cfg"
+CHAOS_KEY = "B:disableModdedChunkPopulation"
 
 # ---- Optional: turn off GregTech pollution (asked at start) ----
 # From GT5-Unofficial PollutionConfig: file GregTech/Pollution.cfg,
@@ -445,6 +456,13 @@ def main():
         print("  Turning GoG off only affects new chunks: chunks that already exist stay as they are.")
     targets = {rel: [(cat, key, off if normal else on) for cat, key, on, off in changes]
                for rel, changes in CHANGES.items()}
+    if not normal:
+        print("Chaos Islands: only needed late in the game, for Chaos Crystals. Say n until then:")
+        print("  y also lets ore asteroids generate in the space asteroid belts.")
+        if ask("Let Chaos Islands generate? [y/n] ", ["y", "n"]) == "y":
+            targets[CHAOS_CFG] = [(cat, key, "false" if key == CHAOS_KEY else val)
+                                  for cat, key, val in targets[CHAOS_CFG]]
+            print("  Only new chunks are affected: parts of the End you already visited stay empty.")
     if ask("Turn OFF GregTech pollution? [y/n] ", ["y", "n"]) == "y":
         targets[POLLUTION_CFG] = POLLUTION_CHANGES
     print("Thaumcraft research: h = hard (GTNH default), e = easy (buy it with research points), k = keep as it is")
