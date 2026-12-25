@@ -2,9 +2,12 @@
 
 Changes [GregTech New Horizons](https://github.com/GTNewHorizons/GT-New-Horizons-Modpack) to **Garden of Grind** (GoG), the skyblock-style challenge, on or off with one click. Made for **GTNH 2.9.3**.
 
-<p><img src="docs/window.png" width="584" alt="The patcher window: pick Garden of Grind or normal GTNH, choose the extra options, then click Apply"></p>
+<p>
+<img src="docs/simple.png" width="400" align="top" alt="The Simple view: pick your game, choose Garden of Grind or normal GTNH, then click Apply">
+<img src="docs/window.png" width="400" align="top" alt="The Advanced view: the same choice, with all the extra options">
+</p>
 
-It can also:
+Just want to play? The **Simple** view only asks which game and which world. Want to change more? The **Advanced** view can also:
 
 - let Chaos Islands generate late in a GoG run, when you need Chaos Crystals
 - turn GregTech pollution off or back on
@@ -14,13 +17,22 @@ It can also:
 ## How to use
 
 1. Start GTNH once so its settings files exist, then **close the game**.
-2. Open [`gtnh_gog_config.cmd`](gtnh_gog_config.cmd), click **Download raw file**, and put it in your instance folder (the one with `.minecraft` in it).
+2. Open [`gtnh_gog_config.cmd`](gtnh_gog_config.cmd), click **Download raw file**, and save it anywhere, for example on your desktop.
 3. Double-click it. There is nothing to install. If Windows shows "Windows protected your PC", click **More info → Run anyway**. If it says Smart App Control blocked the file, [unblock it first](#blocked-by-smart-app-control).
-4. Check that it found your game folder. If not, use **Change folder** and **Browse** to pick your instance folder, or your [server's folder](#single-player-and-servers).
-5. Choose what you want. The window starts with what is set now. Click **Preview** to see the full list first, then click **Apply**. If it asks about worlds you already have, read that carefully: [undo can't repair a world](#single-player-and-servers). Leave the black window in the taskbar open; it closes by itself.
+4. Check that **Your game** shows the right game. If it is not in the list, choose **Another folder...** and pick your instance folder (the one with `.minecraft` in it), or your [server's folder](#single-player-and-servers).
+5. Choose **Garden of Grind** and click **Apply**. If it asks about worlds you already have, read that carefully: [undo can't repair a world](#single-player-and-servers). Leave the black window in the taskbar open; it closes by itself.
 6. Start the game and **create a new world**. In Garden of Grind you fall and die at first. [That is normal](#your-first-minutes).
 
 **Linux or macOS:** use [`gtnh_gog_config.py`](gtnh_gog_config.py) instead. It needs [Python 3](https://www.python.org/downloads/) and asks the same questions as text. Put it in your instance folder and run `python3 gtnh_gog_config.py`. If it can't find your settings files, add the folder: `python3 gtnh_gog_config.py "path/to/your/instance"`.
+
+### Simple and Advanced
+
+Switch between the two views at the top right. The patcher remembers which one you used last.
+
+- **Simple** turns Garden of Grind on or off and leaves all other options as they are.
+- **Advanced** has every option on this page. Click **Preview** there to see the full list of changes first.
+
+Choices you made in Advanced but didn't apply yet are ignored while you are in Simple.
 
 ### Your first minutes
 
@@ -46,7 +58,7 @@ Only do this with a copy you downloaded from this page. You don't need to turn S
 
 If you already have worlds, the patcher names them and asks before it turns GoG on or off. **Undo last run** puts the settings back, but it can't change land that was created in the meantime.
 
-**Chunk limits** work differently in the two modes. The boxes show the limits set now.
+**Chunk limits** are in the **Advanced** view and work differently in the two modes. The boxes show the limits set now.
 
 | | Single player or LAN | Your own server |
 |---|---|---|
@@ -79,7 +91,7 @@ A backup is gone once **Undo last run** has put it back. If the patcher created 
 
 ## Chaos Islands (late game)
 
-GoG keeps the End empty, so Chaos Islands don't generate either. When you need Chaos Crystals, run the patcher again, tick **Let Chaos Islands generate** and click **Apply**.
+GoG keeps the End empty, so Chaos Islands don't generate either. When you need Chaos Crystals, run the patcher again, switch to **Advanced**, tick **Let Chaos Islands generate** and click **Apply**.
 
 - Only new chunks are affected. Parts of the End you already visited stay empty, so look somewhere new.
 - It turns mod world generation back on. The patcher keeps Ender Comets and the other known structures off, but ore asteroids in the space asteroid belts can't be turned off separately.
@@ -88,10 +100,13 @@ GoG keeps the End empty, so Chaos Islands don't generate either. When you need C
 ## Good to know
 
 - **Used an older version of this patcher?** Run it again. It left mod world generation on, so Ender Comets and ore asteroids could still generate. Already visiting Chaos Islands? Then tick **Let Chaos Islands generate** too.
+- The list of games shows what it finds in the usual folders of Prism Launcher and CurseForge, and next to the patcher itself. For other launchers, choose **Another folder...**.
+- The patcher notices when the game or server is still running. **Simple** waits until you close it, **Advanced** asks if you want to go on.
 - Nothing changes until you click **Apply**, or say yes to a file in the text version. **Preview** lists everything Garden of Grind (or your other choices) will switch on, off or set, in plain words. Tick **Show file details** for the files and setting names. The text version always shows this list first.
 - If a file can't be written, for example because the game is running, or needs different changes than the ones you were shown, the patcher stops, shows which files it already changed and leaves the rest alone.
-- If a file or setting can't be found, for example on another GTNH version, you get a warning that names it before anything is changed. You can cancel, or skip what is missing and change the rest. Only `hodgepodge.cfg` gets missing settings added.
+- If a file or setting can't be found, for example on another GTNH version, you get a warning that names it before anything is changed. In **Advanced** and in the text version you can cancel, or skip what is missing and change the rest. **Simple** asks you to start the game once first. Only `hodgepodge.cfg` gets missing settings added.
 - If you set up chunk claiming: the limits add up across a team, and thousands of loaded chunks will slow the game down.
+- The view you used last is saved in `%APPDATA%\GoG World Patcher\view.txt`. You can delete that file.
 - Prefer text questions on Windows? Run `gtnh_gog_config.cmd /text`. The text versions can turn pollution off, but not back on.
 
 ## Every setting it changes

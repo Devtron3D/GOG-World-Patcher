@@ -619,6 +619,59 @@ function Get-Instance($root) {
     return [pscustomobject]@{ Name = Split-Path $dir -Leaf; In = Split-Path $dir -Parent }
 }
 
+# The name of a game as the launcher shows it, or else the name of its folder.
+function Get-GameName($root) {
+    $inst = Get-Instance $root
+    $cfg = Join-Path (Split-Path (Split-Path $root -Parent) -Parent) 'instance.cfg'   # Prism Launcher and MultiMC
+    if (Test-Path -LiteralPath $cfg -PathType Leaf) {
+        foreach ($line in [System.IO.File]::ReadAllLines($cfg)) {
+            # A name with \ in it has special characters written as codes: use the folder's name then.
+            if ($line -match '^name=(.+)$' -and $Matches[1] -notmatch '\\') { return $Matches[1].Trim().Trim('"') }
+        }
+    }
+    return $inst.Name
+}
+
+# The config folders of the GTNH games on this PC: around this file, and where Prism Launcher
+# and CurseForge keep theirs. Games in other places have to be picked by hand.
+function Find-Games {
+    $places = @($env:GOG_DIR)
+    if (Resolve-ConfigDir $env:GOG_DIR) { $places += Split-Path $env:GOG_DIR.TrimEnd('\') -Parent }
+    if ($env:APPDATA) {
+        $prism = Join-Path $env:APPDATA 'PrismLauncher'
+        $dir = 'instances'
+        $cfg = Join-Path $prism 'prismlauncher.cfg'
+        if (Test-Path -LiteralPath $cfg -PathType Leaf) {
+            foreach ($line in [System.IO.File]::ReadAllLines($cfg)) { if ($line -match '^InstanceDir=(.+)$') { $dir = $Matches[1].Trim().Trim('"').Replace('\\', '/') } }
+        }
+        $places += if ([System.IO.Path]::IsPathRooted($dir)) { $dir } else { Join-Path $prism $dir }
+    }
+    if ($env:USERPROFILE) { $places += Join-Path $env:USERPROFILE 'curseforge\minecraft\Instances' }
+    $found = foreach ($place in $places) {
+        if (-not $place -or -not (Test-Path -LiteralPath $place -PathType Container)) { continue }
+        foreach ($d in @(Get-ChildItem -LiteralPath $place -Directory -ErrorAction SilentlyContinue)) {
+            $root = Resolve-ConfigDir $d.FullName
+            # Both: other modpacks can have a GregTech folder too.
+            if ($root -and (Test-Path -LiteralPath (Join-Path $root 'hodgepodge.cfg') -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $root 'GregTech') -PathType Container)) { $root }
+        }
+    }
+    return @($found | Sort-Object -Unique)
+}
+
+# Is this game or server running? It keeps its log open for as long as it runs, so opening
+# that file without sharing it fails. This works for every launcher, and only for this game.
+function Test-Running($root) {
+    if (-not $root) { return $false }
+    $logs = Join-Path (Split-Path $root -Parent) 'logs'
+    foreach ($name in 'latest.log', 'fml-client-latest.log', 'fml-server-latest.log') {
+        $path = Join-Path $logs $name
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+        try { [System.IO.File]::Open($path, 'Open', 'Read', 'None').Dispose() }
+        catch { if (($_.Exception.GetBaseException().HResult -band 0xFFFF) -eq 32) { return $true } }   # 32: in use by another program
+    }
+    return $false
+}
+
 # The world settings to write. $world is gog, chaos (GoG with Chaos Islands) or normal.
 function Get-WorldTargets($world) {
     $targets = [ordered]@{}
@@ -882,20 +935,20 @@ function Show-Problems($problems) {
 }
 
 # ============================= window =============================
-# Colours and control styles for both windows. No other files or packages are needed.
+# Dark colours and control styles for both windows. No other files or packages are needed.
 $STYLES = @'
-    <SolidColorBrush x:Key="Page" Color="#F3F3F3"/>
-    <SolidColorBrush x:Key="Card" Color="#FFFFFF"/>
-    <SolidColorBrush x:Key="Edge" Color="#DADADA"/>
-    <SolidColorBrush x:Key="Glyph" Color="#767676"/>
-    <SolidColorBrush x:Key="Ink" Color="#1A1A1A"/>
-    <SolidColorBrush x:Key="Soft" Color="#5C5C5C"/>
-    <SolidColorBrush x:Key="Accent" Color="#005FB8"/>
-    <SolidColorBrush x:Key="OnAccent" Color="#FFFFFF"/>
-    <SolidColorBrush x:Key="ready" Color="#005FB8"/>
-    <SolidColorBrush x:Key="good" Color="#0F7B0F"/>
-    <SolidColorBrush x:Key="warn" Color="#9D5D00"/>
-    <SolidColorBrush x:Key="bad" Color="#C42B1C"/>
+    <SolidColorBrush x:Key="Page" Color="#1F1F1F"/>
+    <SolidColorBrush x:Key="Card" Color="#2B2B2B"/>
+    <SolidColorBrush x:Key="Edge" Color="#454545"/>
+    <SolidColorBrush x:Key="Glyph" Color="#9E9E9E"/>
+    <SolidColorBrush x:Key="Ink" Color="#F3F3F3"/>
+    <SolidColorBrush x:Key="Soft" Color="#BDBDBD"/>
+    <SolidColorBrush x:Key="Accent" Color="#4CC2FF"/>
+    <SolidColorBrush x:Key="OnAccent" Color="#00131F"/>
+    <SolidColorBrush x:Key="ready" Color="#4CC2FF"/>
+    <SolidColorBrush x:Key="good" Color="#6CCB5F"/>
+    <SolidColorBrush x:Key="warn" Color="#F5C04A"/>
+    <SolidColorBrush x:Key="bad" Color="#FF99A4"/>
     <Style x:Key="Head" TargetType="TextBlock"><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Margin" Value="0,0,0,6"/></Style>
     <Style x:Key="Note" TargetType="TextBlock">
       <Setter Property="FontSize" Value="12"/><Setter Property="Foreground" Value="{DynamicResource Soft}"/><Setter Property="TextWrapping" Value="Wrap"/>
@@ -919,7 +972,7 @@ $STYLES = @'
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
         <Border Name="Face" CornerRadius="4" BorderThickness="1" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}">
           <Grid>
-            <Border Name="Shade" CornerRadius="3" Background="Black" Opacity="0"/>
+            <Border Name="Shade" CornerRadius="3" Background="{DynamicResource Ink}" Opacity="0"/>
             <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
           </Grid>
         </Border>
@@ -981,6 +1034,7 @@ $STYLES = @'
     <Style TargetType="TextBox">
       <Setter Property="Background" Value="{DynamicResource Card}"/><Setter Property="BorderBrush" Value="{DynamicResource Glyph}"/>
       <Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="Padding" Value="8,0"/>
+      <Setter Property="CaretBrush" Value="{DynamicResource Ink}"/><Setter Property="SelectionBrush" Value="{DynamicResource Accent}"/>
       <Setter Property="MinHeight" Value="32"/><Setter Property="VerticalContentAlignment" Value="Center"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox">
         <Border Name="Face" CornerRadius="4" BorderThickness="1" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}">
@@ -989,6 +1043,72 @@ $STYLES = @'
         <ControlTemplate.Triggers>
           <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
         </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="ComboBoxItem">
+      <Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBoxItem">
+        <Border Name="Face" CornerRadius="3" Background="Transparent" Padding="8,6"><ContentPresenter/></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Face" Property="Background" Value="{DynamicResource Accent}"/><Setter Property="Foreground" Value="{DynamicResource OnAccent}"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="ComboBox">
+      <Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBox">
+        <Grid>
+          <ToggleButton Focusable="False" ClickMode="Press" IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+            <ToggleButton.Template><ControlTemplate TargetType="ToggleButton">
+              <Border Name="Face" CornerRadius="4" BorderThickness="1" Background="{DynamicResource Card}" BorderBrush="{DynamicResource Glyph}">
+                <TextBlock Style="{StaticResource Icon}" Text="&#xE70D;" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0" Foreground="{DynamicResource Ink}"/>
+              </Border>
+              <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate></ToggleButton.Template>
+          </ToggleButton>
+          <ContentPresenter Content="{TemplateBinding SelectionBoxItem}" Margin="10,0,32,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+          <Popup Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom" AllowsTransparency="True" Focusable="False">
+            <Border CornerRadius="4" BorderThickness="1" Background="{DynamicResource Card}" BorderBrush="{DynamicResource Glyph}" Padding="3" Margin="0,2,0,0"
+                    MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}" MaxHeight="{TemplateBinding MaxDropDownHeight}">
+              <ScrollViewer VerticalScrollBarVisibility="Auto"><ItemsPresenter/></ScrollViewer>
+            </Border>
+          </Popup>
+        </Grid>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="ScrollBar">
+      <Style.Triggers><Trigger Property="Orientation" Value="Vertical">
+        <Setter Property="Width" Value="12"/>
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
+          <Grid Background="Transparent"><Track Name="PART_Track" IsDirectionReversed="True"><Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="Thumb">
+            <Border CornerRadius="3" Margin="3,2" Background="{DynamicResource Glyph}"/>
+          </ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track></Grid>
+        </ControlTemplate></Setter.Value></Setter>
+      </Trigger></Style.Triggers>
+    </Style>
+    <Style x:Key="BarButton" TargetType="Button">
+      <Setter Property="Width" Value="44"/><Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="IsTabStop" Value="False"/>
+      <Setter Property="WindowChrome.IsHitTestVisibleInChrome" Value="True"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Border Name="Face" Background="Transparent"><TextBlock Style="{StaticResource Icon}" FontSize="10" Text="{TemplateBinding Content}" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+        <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="Background" Value="{DynamicResource Accent}"/><Setter Property="Foreground" Value="{DynamicResource OnAccent}"/></Trigger></ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="Frame" TargetType="Window">
+      <Setter Property="WindowChrome.WindowChrome"><Setter.Value><WindowChrome CaptionHeight="32" CornerRadius="0" GlassFrameThickness="0,0,0,1" UseAeroCaptionButtons="False"/></Setter.Value></Setter>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Window">
+        <Border Background="{TemplateBinding Background}" BorderBrush="{DynamicResource Edge}" BorderThickness="1">
+          <DockPanel>
+            <DockPanel DockPanel.Dock="Top" Height="32">
+              <Button Name="BarClose" DockPanel.Dock="Right" Style="{StaticResource BarButton}" Content="&#xE8BB;" AutomationProperties.Name="Close"/>
+              <Button Name="BarMin" DockPanel.Dock="Right" Style="{StaticResource BarButton}" Content="&#xE921;" AutomationProperties.Name="Minimize"/>
+              <TextBlock Text="{TemplateBinding Title}" FontSize="12" Margin="20,0,0,0" VerticalAlignment="Center"/>
+            </DockPanel>
+            <AdornerDecorator><ContentPresenter/></AdornerDecorator>
+          </DockPanel>
+        </Border>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
   
@@ -1004,8 +1124,20 @@ $XAML = @'
     <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
     <ScrollViewer Name="Options" VerticalScrollBarVisibility="Auto" Focusable="False">
       <StackPanel Margin="20,12,20,16">
-        <TextBlock Text="Game folder" Style="{StaticResource Head}"/>
-        <Border Style="{StaticResource Box}">
+        <DockPanel>
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="0,-4,0,2">
+            <RadioButton Name="RadSimple" GroupName="View" Content="Si_mple" IsChecked="True" AutomationProperties.Name="View: simple"/>
+            <RadioButton Name="RadAdvanced" GroupName="View" Content="Advan_ced" Margin="20,0,0,0" AutomationProperties.Name="View: advanced, all options"/>
+          </StackPanel>
+          <TextBlock Name="HeadFolder" Text="Your game" Style="{StaticResource Head}"/>
+        </DockPanel>
+        <Border Name="BoxGame" Style="{StaticResource Box}" Padding="14,10">
+          <StackPanel>
+            <ComboBox Name="CmbGame" MinHeight="32" Padding="8,0" VerticalContentAlignment="Center" AutomationProperties.Name="Your game"/>
+            <TextBlock Name="TxtGame" Style="{StaticResource Note}" Margin="0,6,0,0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+          </StackPanel>
+        </Border>
+        <Border Name="BoxFolder" Style="{StaticResource Box}" Visibility="Collapsed">
           <StackPanel>
             <DockPanel>
               <Button Name="BtnEdit" DockPanel.Dock="Right" Content="Change _folder" Margin="12,0,0,0" VerticalAlignment="Center"/>
@@ -1021,11 +1153,11 @@ $XAML = @'
             </DockPanel>
           </StackPanel>
         </Border>
-        <TextBlock Style="{StaticResource Head}"><Run Text="World"/><Run Text="  For every world in this folder, new chunks only" FontSize="12" FontWeight="Normal" Foreground="{DynamicResource Soft}"/></TextBlock>
+        <TextBlock Style="{StaticResource Head}"><Run Text="World"/><Run Name="RunWorld" FontSize="12" FontWeight="Normal" Foreground="{DynamicResource Soft}"/></TextBlock>
         <Border Style="{StaticResource Box}">
           <StackPanel>
             <RadioButton Name="RadGog" GroupName="World" AutomationProperties.Name="World: Garden of Grind">
-              <StackPanel><AccessText Text="_Garden of Grind"/><TextBlock Style="{StaticResource Note}" Text="Empty skyblock world"/></StackPanel>
+              <StackPanel><StackPanel Orientation="Horizontal"><AccessText Text="_Garden of Grind"/><TextBlock Name="TagGog" Style="{StaticResource Note}" Text="On now" Margin="10,0,0,0" VerticalAlignment="Center"/></StackPanel><TextBlock Name="TxtGog" Style="{StaticResource Note}"/></StackPanel>
             </RadioButton>
             <StackPanel Name="RowChaos" Margin="28,0,0,0" Visibility="Collapsed">
               <CheckBox Name="ChkChaos" AutomationProperties.Name="Let Chaos Islands generate"
@@ -1034,7 +1166,7 @@ $XAML = @'
               </CheckBox>
             </StackPanel>
             <RadioButton Name="RadNormal" GroupName="World" AutomationProperties.Name="World: normal GTNH, turn Garden of Grind off">
-              <StackPanel><AccessText Text="_Normal GTNH"/><TextBlock Style="{StaticResource Note}" Text="Standard world generation. Turns Garden of Grind off."/></StackPanel>
+              <StackPanel><StackPanel Orientation="Horizontal"><AccessText Text="_Normal GTNH"/><TextBlock Name="TagNormal" Style="{StaticResource Note}" Text="On now" Margin="10,0,0,0" VerticalAlignment="Center"/></StackPanel><TextBlock Name="TxtNormal" Style="{StaticResource Note}"/></StackPanel>
             </RadioButton>
             <DockPanel Name="RowWorlds" Margin="0,4,0,4" Visibility="Collapsed">
               <TextBlock Style="{StaticResource Icon}" Text="&#xE7BA;" FontSize="16" Foreground="{DynamicResource warn}" Margin="1,1,11,0" VerticalAlignment="Top"/>
@@ -1042,8 +1174,8 @@ $XAML = @'
             </DockPanel>
           </StackPanel>
         </Border>
-        <TextBlock Text="Extras" Style="{StaticResource Head}"/>
-        <Border Style="{StaticResource Box}" Margin="0">
+        <TextBlock Name="HeadExtras" Text="Extras" Style="{StaticResource Head}"/>
+        <Border Name="BoxExtras" Style="{StaticResource Box}" Margin="0">
           <StackPanel>
             <CheckBox Name="ChkPollution" AutomationProperties.Name="GregTech pollution">
               <StackPanel><AccessText Text="GregTech _pollution"/><TextBlock Name="TxtPollution" Style="{StaticResource Note}"/></StackPanel>
@@ -1159,6 +1291,13 @@ function New-Window($xaml) {
         $win.Resources['Accent'] = $sys::HighlightBrush
         $win.Resources['OnAccent'] = $sys::HighlightTextBrush
     }
+    # Windows would draw a light title bar, so the windows have their own.
+    $win.Style = $win.Resources['Frame']
+    [void]$win.ApplyTemplate()
+    $win.Template.FindName('BarClose', $win).Add_Click({ $win.Close() }.GetNewClosure())
+    $min = $win.Template.FindName('BarMin', $win)
+    $min.Add_Click({ $win.WindowState = 'Minimized' }.GetNewClosure())
+    if (-not $win.ShowInTaskbar) { $min.Visibility = 'Collapsed' }
     return $win
 }
 
@@ -1187,10 +1326,54 @@ function Show-Folder($root) {
     } else { $ui.TxtName.Text = 'No GTNH folder chosen' }
 }
 
+# The simple view only turns Garden of Grind on or off. The advanced view has every option.
+$OTHER_GAME = 'Another folder...'
+
+function Show-View {
+    $simple = $ui.Simple = [bool]$ui.RadSimple.IsChecked
+    Show-Part $ui.BoxGame $simple
+    foreach ($n in 'BoxFolder', 'HeadExtras', 'BoxExtras') { Show-Part $ui[$n] (-not $simple) }
+    $ui.HeadFolder.Text = if ($simple) { 'Your game' } else { 'Game folder' }
+    $ui.RunWorld.Text = if ($simple) { '' } else { '  For every world in this folder, new chunks only' }
+    $ui.TxtGog.Text = if ($simple) { 'An empty world. You start with nothing.' } else { 'Empty skyblock world' }
+    $ui.TxtNormal.Text = if ($simple) { 'A normal world with land, trees and ores.' } else { 'Standard world generation. Turns Garden of Grind off.' }
+}
+
+# The game list of the simple view. A folder that was picked by hand is added to it.
+function Show-Games($root) {
+    if ($root -and $ui.Games -notcontains $root) { $ui.Games = @($ui.Games) + $root }
+    $names = @($ui.Games | ForEach-Object { Get-GameName $_ })
+    $ui.Loading = $true   # not picked by the user
+    try {
+        $ui.CmbGame.Items.Clear()
+        for ($i = 0; $i -lt $names.Count; $i++) {
+            $same = @($names | Where-Object { $_ -eq $names[$i] }).Count -gt 1
+            [void]$ui.CmbGame.Items.Add($(if ($same) { "$($names[$i]) (in $((Get-Instance $ui.Games[$i]).In))" } else { $names[$i] }))
+        }
+        [void]$ui.CmbGame.Items.Add($OTHER_GAME)
+        $at = -1
+        for ($i = 0; $i -lt $ui.Games.Count; $i++) { if ($root -and $ui.Games[$i] -eq $root) { $at = $i } }
+        $ui.CmbGame.SelectedIndex = $at
+    } finally { $ui.Loading = $false }
+    $ui.TxtGame.Text = if ($root) { Split-Path $root -Parent } elseif ($ui.Games.Count -gt 0) { "$(Format-Count $ui.Games.Count 'game') found on this PC" } else { 'No game found by itself' }
+    $ui.TxtGame.ToolTip = $ui.TxtGame.Text
+}
+
+# Before writing: false if the game is running and the user doesn't want to go on.
+function Confirm-Closed($root, $button) {
+    if (-not (Test-Running $root)) { return $true }
+    $text = if (Test-Server $root) { "The server is still running. It can write its old settings back when it stops.`n`nStop it first, then click $button again." }
+            else { "Minecraft is still open. It can write its old settings back when it closes.`n`nClose the game first, then click $button again." }
+    if ($ui.Simple) { [void](Show-Box $text 'OK' 'Warning'); return $false }
+    return (Show-Box "$text`n`nGo on anyway?" 'YesNo' 'Warning' 'No') -eq 'Yes'
+}
+
 function Show-Box($text, $buttons, $icon, $default = 'None') {
     # Let the window finish drawing first, so it isn't out of date behind the message.
     $ui.Win.Dispatcher.Invoke([Action]{ }, [Windows.Threading.DispatcherPriority]::Loaded)
-    return [Windows.MessageBox]::Show($ui.Win, $text, 'GoG World Patcher', [Windows.MessageBoxButton]$buttons, [Windows.MessageBoxImage]$icon, [Windows.MessageBoxResult]$default)
+    $ui.Busy = $true
+    try { return [Windows.MessageBox]::Show($ui.Win, $text, 'GoG World Patcher', [Windows.MessageBoxButton]$buttons, [Windows.MessageBoxImage]$icon, [Windows.MessageBoxResult]$default) }
+    finally { $ui.Busy = $false }
 }
 
 # Everything that could not be found, by name: whole files first, then single settings.
@@ -1295,12 +1478,26 @@ function Update-Window {
     $folder = $ui.TxtFolder.Text.Trim().Trim('"')
     $root = if ($folder) { try { Resolve-ConfigDir $folder } catch { $null } }
     $ui.Root = $root
+    $ui.Running = $false
+    Show-View
+    $simple = $ui.Simple
     Show-Folder $root
-    Show-Part $ui.RowWorlds $false
+    Show-Games $root
+    Show-Part $ui.BtnPreview (-not $simple)
+    foreach ($n in 'RowWorlds', 'RowChaos', 'TagGog', 'TagNormal') { Show-Part $ui[$n] $false }
     # If the undo list can't be read right now, clicking the button explains why.
     $canUndo = if ($root) { try { (Read-Runs $root).Count -gt 0 } catch { $true } } else { $false }
     $ui.BtnUndo.IsEnabled = $canUndo
     Show-Part $ui.BtnUndo $canUndo
+    if ($simple -and -not $folder) {
+        if ($ui.Games.Count -gt 0) { Set-Status 'ready' 'Choose your game' 'Pick it from the list above.' }
+        else { Set-Status 'ready' 'Choose your game' "Pick '$OTHER_GAME' in the list above, then the folder of your game. In Prism Launcher, right-click the game and choose Folder to see where it is." }
+        return
+    }
+    if ($simple -and -not $root) {
+        Set-Status 'bad' 'This is not a GTNH game folder' 'Pick another one in the list above. In Prism Launcher, right-click the game and choose Folder to see where it is.'
+        return
+    }
     if (-not $folder) {
         Set-Status 'warn' 'Choose your GTNH folder' 'Click Browse and pick your instance folder (the one with .minecraft in it) or your server folder.'
         return
@@ -1341,6 +1538,9 @@ function Update-Window {
             $ui.ChkOffline.IsChecked = -not $now -or $now.Offline -eq 'true'
             $ui.Reload = $false
         }
+        $is = Get-World $root
+        # The simple view doesn't show Chaos Islands, so it keeps them as they are.
+        $chaos = if ($simple) { Test-Chaos $root } else { [bool]$ui.ChkChaos.IsChecked }
     } catch {
         $ui.Loading = $false
         Set-Status 'bad' "Couldn't read the configs" $_.Exception.GetBaseException().Message
@@ -1348,15 +1548,18 @@ function Update-Window {
     }
     $research = if ($ui.RadEasy.IsChecked) { 'easy' } elseif ($ui.RadHard.IsChecked) { 'hard' } else { '' }
     $pollution = if ($null -eq $ui.ChkPollution.IsChecked) { '' } elseif ($ui.ChkPollution.IsChecked) { 'on' } else { 'off' }
-    $world = if ($ui.RadNormal.IsChecked) { 'normal' } elseif (-not $ui.RadGog.IsChecked) { '' } elseif ($ui.ChkChaos.IsChecked) { 'chaos' } else { 'gog' }
+    $world = if ($ui.RadNormal.IsChecked) { 'normal' } elseif (-not $ui.RadGog.IsChecked) { '' } elseif ($chaos) { 'chaos' } else { 'gog' }
     $ui.World = $world
+    if ($simple) { $research = $pollution = '' }   # the same for the extras
     $server = [bool]$ui.RadServer.IsChecked
-    Show-Part $ui.RowChaos ($world -in 'gog', 'chaos')
+    Show-Part $ui.RowChaos (-not $simple -and $world -in 'gog', 'chaos')
+    Show-Part $ui.TagGog ($simple -and $is -eq 'gog')
+    Show-Part $ui.TagNormal ($simple -and $is -eq 'normal')
     foreach ($r in 'Vip', 'Admin') { Show-Part $ui["Row$r"] ($server -and (-not $now -or $now.Ranks.Contains($r.ToLower()))) }
     Show-Part $ui.ChkOffline $server
     $ui.TxtWho.Text = if ($server) { 'Players' } else { 'Everyone' }
     $ui.TxtWorlds.Text = try { Get-WorldWarning $root $world } catch { '' }
-    Show-Part $ui.RowWorlds ($ui.TxtWorlds.Text -ne '')
+    Show-Part $ui.RowWorlds (-not $simple -and $ui.TxtWorlds.Text -ne '')
     $ui.TxtPollution.Text = switch ($pollution) { 'on' { 'On, as in normal GTNH' } 'off' { 'Off' } default { 'Setting not found, stays as it is' } }
     $ui.TxtResearch.Text = switch ($research) { 'easy' { 'Buy it with research points' } 'hard' { 'Solve it at the research table (GTNH default)' } default { 'Choose hard or easy, or leave it as it is' } }
     $mixed = $now -and @($now.Ranks.Keys | ForEach-Object { $now.Ranks[$_] -join ' ' } | Select-Object -Unique).Count -gt 1
@@ -1370,7 +1573,7 @@ function Update-Window {
         Set-Status 'warn' 'Choose Garden of Grind or normal GTNH' 'The patcher could not find out which one is on now.'
         return
     }
-    $typed = Read-Limits $now
+    $typed = if ($simple) { [pscustomobject]@{ Limits = $null; Offline = ''; Bad = $false } } else { Read-Limits $now }
     if ($typed.Bad) {
         Set-Status 'bad' 'Check the chunk limits' "Enter whole numbers from 0 to $MAX_CHUNKS."
         return
@@ -1389,7 +1592,22 @@ function Update-Window {
         Text  = Format-Preview $check
         Details = Format-Details $check
     }
-    if ($check.Problems.Count -gt 0) {
+    $ui.Running = $total -gt 0 -and (Test-Running $root)
+    $open = if ($isServer) { 'The server is still running' } else { 'Minecraft is still open' }
+    $close = if ($isServer) { 'Stop it first. This message goes away by itself.' } else { 'Close the game first. This message goes away by itself.' }
+    if ($simple -and $world -eq 'normal' -and $is -eq 'normal') {
+        # Other settings that differ from GTNH's are only shown in the advanced view.
+        Set-Status 'ready' 'Garden of Grind is off' 'To turn it on, choose Garden of Grind above, then click Apply.'
+        $total = 0
+    } elseif ($simple -and $check.Problems.Count -gt 0) {
+        Show-Part $ui.BtnPreview $true
+        Set-Status 'warn' 'Something is missing' "Start $(if ($isServer) { 'the server once, stop it' } else { 'the game once, close it' }) and open this patcher again. Preview shows what is missing. If this comes back, choose Advanced to go on without it."
+    } elseif ($ui.Running) {
+        Set-Status 'warn' $open $(if ($simple) { $close } else { "Ready: $what. $close" })
+    } elseif ($simple -and $total -gt 0) {
+        $title = if ($is -eq 'normal') { 'Ready to turn on Garden of Grind' } elseif ($world -eq 'normal') { 'Ready to turn off Garden of Grind' } else { 'Ready to update Garden of Grind' }
+        Set-Status 'ready' $title 'Click Apply. Your old settings are saved, so you can undo this.'
+    } elseif ($check.Problems.Count -gt 0) {
         $missing = "$(Format-Count $check.Problems.Count 'item') not found"
         $why = 'Click Preview to see what is missing. Starting the game once and closing it often fixes this.'
         if ($total -gt 0) { Set-Status 'warn' "$what ready, but $missing" "$why Apply asks you first, then changes only what was found." }
@@ -1398,7 +1616,7 @@ function Update-Window {
         # One line each, so the buttons below stay where they are.
         $hint = if ($isServer) { 'Stop the server first. ' } else { 'Close Minecraft first. ' }
         $hint += if ($world -eq 'chaos') { 'Parts of the End you already visited stay empty.' }
-            elseif ($world -eq 'normal' -and (Get-World $root) -eq 'gog') { 'Chunks that already exist stay as they are.' }
+            elseif ($world -eq 'normal' -and $is -eq 'gog') { 'Chunks that already exist stay as they are.' }
             else { 'Every changed file is backed up.' }
         Set-Status 'ready' "Ready: $what" $hint
     } elseif ($world -eq 'normal') {
@@ -1406,7 +1624,8 @@ function Update-Window {
     } else {
         Set-Status 'good' 'Garden of Grind is on' 'Nothing to change. After every GTNH update, run this again before you play.'
     }
-    $ui.BtnApply.IsEnabled = $total -gt 0
+    # The simple view waits until the game is closed and nothing is missing. The advanced view asks when you click Apply.
+    $ui.BtnApply.IsEnabled = $total -gt 0 -and -not ($simple -and ($ui.Running -or $check.Problems.Count -gt 0))
     return $check
 }
 
@@ -1442,6 +1661,7 @@ function Show-UndoError($run) {
 function Invoke-ApplyClick {
     $check = Update-Window   # check again, in case a file changed in the meantime
     if ($null -eq $check -or $check.Todo.Count -eq 0) { return }
+    if (-not (Confirm-Closed $ui.Root 'Apply')) { return }
     $was = Get-World $ui.Root
     $risk = Get-WorldRisk $ui.Root $ui.World
     if ($risk) {
@@ -1489,7 +1709,7 @@ function Invoke-ApplyClick {
 }
 
 function Invoke-UndoClick {
-    if (-not $ui.Root) { return }
+    if (-not $ui.Root -or -not (Confirm-Closed $ui.Root 'Undo last run')) { return }
     try { $undo = Get-Undo $ui.Root } catch {
         $msg = "Could not check the last run:`n$($_.Exception.GetBaseException().Message)`n`nClose Minecraft and any program using the file, then click Undo last run again."
         [void](Show-Box $msg 'OK' 'Error')
@@ -1548,6 +1768,25 @@ function Invoke-EditClick {
     if ($ui.EditFolder) { [void]$ui.TxtFolder.Focus(); $ui.TxtFolder.SelectAll() }
 }
 
+# A game was picked in the list of the simple view.
+function Invoke-GameChange {
+    if ($ui.Loading -or $ui.CmbGame.SelectedIndex -lt 0) { return }
+    if ($ui.CmbGame.SelectedItem -eq $OTHER_GAME) { Invoke-BrowseClick }
+    else { $ui.TxtFolder.Text = $ui.Games[$ui.CmbGame.SelectedIndex]; $ui.EditFolder = $false }
+    [void](Update-Window)   # also after Cancel: shows the game that was chosen before
+}
+
+# Remember the chosen view for the next time. If that fails, the simple view opens again.
+$VIEW_FILE = if ($env:APPDATA) { Join-Path $env:APPDATA 'GoG World Patcher\view.txt' } else { '' }
+function Invoke-ViewClick {
+    [void](Update-Window)
+    if (-not $VIEW_FILE) { return }
+    try {
+        [void](New-Item -ItemType Directory -Force -Path (Split-Path $VIEW_FILE -Parent))
+        [System.IO.File]::WriteAllText($VIEW_FILE, $(if ($ui.Simple) { 'simple' } else { 'advanced' }))
+    } catch { }
+}
+
 # Run a click handler. An error is shown in a message instead of closing the window.
 function Invoke-Safely($action) {
     try { [void](& $action) } catch { [void](Show-Box "Unexpected error:`n$($_.Exception.GetBaseException().Message)" 'OK' 'Error') }
@@ -1557,18 +1796,26 @@ function New-PatcherWindow {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
     $win = New-Window $XAML
     $win.MaxHeight = [Windows.SystemParameters]::WorkArea.Height   # on a small screen the options scroll
-    $u = @{ Win = $win; Root = $null; World = ''; OptionsFor = $null; Reload = $false; Preview = $null; EditFolder = $false; Loading = $false; Timer = [Windows.Threading.DispatcherTimer]::new() }
-    foreach ($n in 'BtnEdit', 'TxtName', 'TxtPath', 'RowFolder', 'BtnFolder', 'TxtFolder', 'RadGog', 'RadNormal', 'RowChaos', 'ChkChaos',
+    $u = @{ Win = $win; Root = $null; World = ''; Simple = $true; Games = @(Find-Games); Running = $false; Busy = $false; WatchTimer = [Windows.Threading.DispatcherTimer]::new(); OptionsFor = $null; Reload = $false; Preview = $null; EditFolder = $false; Loading = $false; Timer = [Windows.Threading.DispatcherTimer]::new() }
+    foreach ($n in 'RadSimple', 'RadAdvanced', 'HeadFolder', 'BoxGame', 'CmbGame', 'TxtGame', 'BoxFolder', 'RunWorld', 'TagGog', 'TxtGog', 'TagNormal', 'TxtNormal',
+                   'HeadExtras', 'BoxExtras', 'BtnEdit', 'TxtName', 'TxtPath', 'RowFolder', 'BtnFolder', 'TxtFolder', 'RadGog', 'RadNormal', 'RowChaos', 'ChkChaos',
                    'ChkPollution', 'TxtPollution', 'RadHard', 'RadEasy', 'TxtResearch', 'RowWorlds', 'TxtWorlds',
                    'RadSingle', 'RadServer', 'TxtLimits', 'TxtWho', 'TxtClaim', 'TxtLoad', 'RowVip', 'TxtClaimVip', 'TxtLoadVip',
                    'RowAdmin', 'TxtClaimAdmin', 'TxtLoadAdmin', 'ChkOffline',
                    'IcoStatus', 'TxtStatus', 'TxtHint', 'BtnUndo', 'BtnPreview', 'BtnApply') { $u[$n] = $win.FindName($n) }
     $start = if ($env:GOG_ARG) { $env:GOG_ARG } else { Find-ConfigDir }
+    if (-not $start -and $u.Games.Count -eq 1) { $start = $u.Games[0] }
     $u.TxtFolder.Text = "$start"
+    $view = try { [System.IO.File]::ReadAllText($VIEW_FILE).Trim() } catch { '' }
+    if ($view -eq 'advanced') { $u.RadAdvanced.IsChecked = $true }
 
     # Typing waits a moment before checking; everything else checks right away.
     $u.Timer.Interval = [TimeSpan]::FromMilliseconds(400)
     $u.Timer.Add_Tick({ Invoke-Safely { Update-Window } })
+    # While the message about a running game is shown, look every 2 seconds if it was closed.
+    $u.WatchTimer.Interval = [TimeSpan]::FromSeconds(2)
+    $u.WatchTimer.Add_Tick({ Invoke-Safely { if ($ui.Running -and -not $ui.Busy -and -not (Test-Running $ui.Root)) { Update-Window } } })
+    $u.WatchTimer.Start()
     foreach ($n in @('TxtFolder') + @($BOXES.Values | ForEach-Object { $_ })) {
         $u[$n].Add_TextChanged({ if ($ui.Loading) { return }; $ui.BtnApply.IsEnabled = $ui.BtnPreview.IsEnabled = $ui.BtnUndo.IsEnabled = $false; $ui.Timer.Stop(); $ui.Timer.Start() })
     }
@@ -1580,6 +1827,8 @@ function New-PatcherWindow {
             $ui.Win.Top = [Math]::Max($area.Top, $area.Bottom - $ui.Win.ActualHeight)
         }
     })
+    foreach ($n in 'RadSimple', 'RadAdvanced') { $u[$n].Add_Click({ Invoke-Safely { Invoke-ViewClick } }) }
+    $u.CmbGame.Add_SelectionChanged({ Invoke-Safely { Invoke-GameChange } })
     $u.BtnEdit.Add_Click({ Invoke-Safely { Invoke-EditClick } })
     $u.BtnFolder.Add_Click({ Invoke-Safely { Invoke-BrowseClick } })
     $u.BtnPreview.Add_Click({ Invoke-Safely { Invoke-PreviewClick } })
@@ -1620,6 +1869,7 @@ Write-Host "This turns Garden of Grind (GoG) world generation on or off."
 Write-Host "Made for GTNH version 2.9. Other versions may use different setting names.`n"
 Write-Host "IMPORTANT: Minecraft / the server must be CLOSED while you run this." -ForegroundColor Yellow
 Write-Host "If it is running, it can save its old settings over these files when it exits.`n" -ForegroundColor Yellow
+if (Test-Running $root) { Write-Host "It looks like it is running right now. Close it before you go on.`n" -ForegroundColor Red }
 
 $was = Get-World $root
 if ($was) { Write-Host "Right now, Garden of Grind is $(if ($was -eq 'gog') { 'ON' } else { 'OFF' }) in this folder.`n" }
