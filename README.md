@@ -15,12 +15,22 @@ It can also:
 
 1. Start GTNH once so its settings files exist, then **close the game**.
 2. Open [`gtnh_gog_config.cmd`](gtnh_gog_config.cmd), click **Download raw file**, and put it in your instance folder (the one with `.minecraft` in it).
-3. Double-click it. There is nothing to install. If Windows shows "Windows protected your PC", click **More info → Run anyway**.
+3. Double-click it. There is nothing to install. If Windows shows "Windows protected your PC", click **More info → Run anyway**. If it says Smart App Control blocked the file, [unblock it first](#blocked-by-smart-app-control).
 4. Check that it found your game folder. If not, use **Change folder** and **Browse** to pick your instance folder, or your [server's folder](#single-player-and-servers).
 5. Choose what you want. The **Extras** show what is set now. Click **Preview** to see the full list first, then click **Apply**. Leave the black window in the taskbar open; it closes by itself.
 6. Start the game and create a new world. Only new chunks are affected, but in **every** world of that instance, so [keep GoG and normal worlds apart](#single-player-and-servers).
 
 **Linux or macOS:** use [`gtnh_gog_config.py`](gtnh_gog_config.py) instead. It needs [Python 3](https://www.python.org/downloads/) and asks the same questions as text. Put it in your instance folder and run `python3 gtnh_gog_config.py`. If it can't find your settings files, add the folder: `python3 gtnh_gog_config.py "path/to/your/instance"`.
+
+### Blocked by Smart App Control
+
+Smart App Control is a Windows 11 security feature. It blocks `.cmd` files that were downloaded from the web, without a **Run anyway** button. To allow only this file:
+
+1. Right-click `gtnh_gog_config.cmd` and choose **Properties**.
+2. At the bottom of the **General** tab, tick **Unblock** and click **OK**.
+3. Double-click the file again.
+
+Only do this with a copy you downloaded from this page. You don't need to turn Smart App Control off. A newer version you download later has to be unblocked again.
 
 ## Single player and servers
 
