@@ -503,32 +503,97 @@ def format_limits(limits):
     return "; ".join(f"{r}: {t}" for r, t in zip(limits, text))
 
 
-def world_warning(root, normal):
-    """The settings count for every world of an instance or server. Returns a
-    warning if that matters for worlds that are there already, or ""."""
-    base = os.path.dirname(os.path.abspath(root))
-    # A server has server.properties next to its config folder.
-    server = os.path.isfile(os.path.join(base, "server.properties"))
-    folder = base if server else os.path.join(base, "saves")
+def is_server(root):
+    """A server has server.properties next to its config folder."""
+    return os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(root)), "server.properties"))
+
+
+def current_world(root):
+    """Is Garden of Grind on right now? "gog", "normal", or "" if hodgepodge.cfg isn't there."""
     path = find_file(root, "hodgepodge.cfg")
-    try:
-        names = sorted((n for n in os.listdir(folder)
-                        if os.path.isfile(os.path.join(folder, n, "level.dat"))), key=str.lower)
-    except OSError:
-        return ""
-    if not names or not path or not os.path.isfile(path):
+    if not path or not os.path.isfile(path):
         return ""
     terrain = [(cat, key, on) for cat, key, on, off in CHANGES["hodgepodge.cfg"]
                if key == "B:disableChunkTerrainGeneration"]
-    is_gog = plan(path, terrain)[1][-1][0] == "OK"
+    # [-1]: if the line is repeated, the last one counts.
+    return "gog" if plan(path, terrain)[1][-1][0] == "OK" else "normal"
+
+
+def world_names(root):
+    """The names of the worlds in an instance or server."""
+    base = os.path.dirname(os.path.abspath(root))
+    folder = base if is_server(root) else os.path.join(base, "saves")
+    try:
+        return sorted((n for n in os.listdir(folder)
+                       if os.path.isfile(os.path.join(folder, n, "level.dat"))), key=str.lower)
+    except OSError:
+        return []
+
+
+def world_warning(root, normal):
+    """The settings count for every world of an instance or server. Returns a
+    note if that matters for worlds that are there already, or ""."""
+    names, now = world_names(root), current_world(root)
+    if not names or not now:
+        return ""
     # Nothing new for these worlds, unless several of them share Garden of Grind.
-    if is_gog != normal and (normal or len(names) == 1):
+    if (now == "gog") != normal and (normal or len(names) == 1):
         return ""
     listed = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
     which = f"the world already here ({listed})" if len(names) == 1 else f"all {len(names)} worlds already here ({listed})"
     new, other = ("normal", "Garden of Grind worlds") if normal else ("empty", "normal worlds")
-    place = "on a separate server" if server else "in a separate instance"
+    place = "on a separate server" if is_server(root) else "in a separate instance"
     return f"Also counts for {which}: new chunks there will be {new}. Keep {other} {place}."
+
+
+def world_risk(root, normal):
+    """Switching Garden of Grind on or off changes the new land in worlds that are
+    there already, and nothing can fix land that was created since. Returns what to
+    tell the user before that happens, or "" if no world is affected."""
+    names, now = world_names(root), current_world(root)
+    if not names or not now or (now == "normal") == normal:
+        return ""
+    server = is_server(root)
+    out = f"You already have {len(names)} world{'' if len(names) == 1 else 's'} here:\n\n"
+    out += "\n".join(f"  - {n}" for n in names[:8])
+    if len(names) > 8:
+        out += f"\n  ... and {len(names) - 8} more"
+    if normal:
+        return out + ("\n\nWith Garden of Grind off, new land you explore there will be normal, with ground, "
+                      "ores and structures. Undo can't make that land empty again.\n\n"
+                      "That is fine for normal worlds, and for worlds you don't play here any more. "
+                      "To keep a Garden of Grind world safe, stop here and use a separate "
+                      + ("server for normal worlds." if server else "copy of GTNH for normal worlds."))
+    return out + ("\n\nWith Garden of Grind on, new land you explore there will be empty too. "
+                  "Undo can't bring that land back.\n\n"
+                  "That is fine for Garden of Grind worlds, and for worlds you don't play here any more. "
+                  "To keep a normal world safe, stop here, "
+                  + ("set up a separate server and use the patcher there." if server
+                     else "make a copy of GTNH in your launcher and use the patcher on the copy."))
+
+
+def next_steps(root, was, chaos):
+    """What to do after a run, one step per item. was is current_world() before the run."""
+    now, server = current_world(root), is_server(root)
+    if not now:
+        once = "the server once, stop it" if server else "the game once, close it"
+        return [f"Start {once} and run this again, because an important file is missing."]
+    if now == was:
+        go = "You can start the server now." if server else "You can start the game now."
+        if chaos:
+            go += " Parts of the End you already visited stay empty, so look somewhere new."
+        return [go]
+    start = "Start the server with a new world" if server else "Start the game and create a new world"
+    if now == "normal":
+        return [f"{start}. Land that is already there stays as it is."]
+    if world_names(root):
+        start += ", or go on with a Garden of Grind world you already have"
+    return [
+        f"{start}.",
+        f"In a new world {'players' if server else 'you'} fall and die at first. "
+        "That is normal: the grave leaves dirt to stand on.",
+        "After every GTNH update, run this again before you play. Updates turn Garden of Grind off.",
+    ]
 
 
 def ask_limits(root):
@@ -618,21 +683,34 @@ def main():
     print("Made for GTNH version 2.9. Other versions may use different setting names.\n")
     print("IMPORTANT: Minecraft / the server must be CLOSED while you run this.")
     print("If it is running, it can save its old settings over these files when it exits.\n")
+    was = current_world(root)
+    if was:
+        print(f"Right now, Garden of Grind is {'ON' if was == 'gog' else 'OFF'} in this folder.\n")
     normal = ask("World: g = Garden of Grind, n = normal GTNH (turn GoG off) [g/n] ", ["g", "n"]) == "n"
     if normal:
         print("  Turning GoG off only affects new chunks: chunks that already exist stay as they are.")
     targets = {rel: [(cat, key, off if normal else on) for cat, key, on, off in changes]
                for rel, changes in CHANGES.items()}
+    chaos = False
     if not normal:
         print("Chaos Islands: only needed late in the game, for Chaos Crystals. Say n until then:")
         print("  y also lets ore asteroids generate in the space asteroid belts.")
-        if ask("Let Chaos Islands generate? [y/n] ", ["y", "n"]) == "y":
+        chaos = ask("Let Chaos Islands generate? [y/n] ", ["y", "n"]) == "y"
+        if chaos:
             targets[CHAOS_CFG] = [(cat, key, "false" if key == CHAOS_KEY else val)
                                   for cat, key, val in targets[CHAOS_CFG]]
             print("  Only new chunks are affected: parts of the End you already visited stay empty.")
-    warning = world_warning(root, normal)
-    if warning:
-        print(f"  NOTE: {warning}")
+    risk = world_risk(root, normal)
+    if risk:
+        print(f"\n{risk}\n")
+        if ask(f"Turn {'off' if normal else 'on'} Garden of Grind here? [y/n] ", ["y", "n"]) != "y":
+            print("Stopped. Nothing was changed.")
+            pause()
+            sys.exit(1)
+    else:
+        warning = world_warning(root, normal)
+        if warning:
+            print(f"  NOTE: {warning}")
     if ask("Turn OFF GregTech pollution? [y/n] ", ["y", "n"]) == "y":
         targets[POLLUTION_CFG] = POLLUTION_CHANGES
     print("Thaumcraft research: h = hard (GTNH default), e = easy (buy it with research points), k = keep as it is")
@@ -758,11 +836,15 @@ def main():
         print(f"{skipped} file(s) were skipped and still have their old settings.")
     if problems:
         print_problems(problems)
-        pause()
-        sys.exit(1)
-    if not skipped:
+    elif not skipped:
         print("All settings found and set. No problems.")
+    if changed_files:
+        print("\nWhat to do now:")
+        for step in next_steps(root, was, chaos):
+            print(f"  - {step}")
     pause()
+    if problems:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
