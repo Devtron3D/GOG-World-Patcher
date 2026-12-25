@@ -58,7 +58,12 @@ $CHANGES = [ordered]@{
     'hodgepodge.cfg' = @(
         (C 'tweaks' 'B:disableChunkTerrainGeneration' 'true' 'false'),
         (C 'tweaks' 'B:disableWorldTypeChunkPopulation' 'true' 'false'),
-        (C 'tweaks' 'B:disableModdedChunkPopulation' 'false' 'false')
+        (C 'tweaks' 'B:disableModdedChunkPopulation' 'true' 'false')
+    )
+    # disableModdedChunkPopulation should already stop everything below. These stay off
+    # for when Chaos Islands are let in, because that turns mod generation back on.
+    'DraconicEvolution.cfg' = @(
+        (C 'general' 'B:"Generate Ender Comets"' 'false' 'true')
     )
     'Natura.cfg' = @(
         (C 'disabler' 'B:"Generate Ash Clouds"' 'false' 'true'),
@@ -88,6 +93,12 @@ $CHANGES = [ordered]@{
 # Everywhere else the mod writes every setting on first launch, so a missing
 # line means the name is wrong for your version: we warn instead of adding.
 $ALLOW_ADD = @('hodgepodge.cfg')
+
+# ---- Optional: let Chaos Islands generate, late in a GoG run (asked at start) ----
+# They come from Draconic Evolution's own generator, so this setting must be
+# false for them. Ore asteroids in the space asteroid belts then generate too.
+$CHAOS_CFG = 'hodgepodge.cfg'
+$CHAOS_KEY = 'B:disableModdedChunkPopulation'
 
 # ---- Optional: turn off GregTech pollution (asked at start) ----
 $POLLUTION_CFG = 'GregTech/Pollution.cfg'
@@ -398,14 +409,35 @@ function Get-Research($root) {
     return ''
 }
 
-# Check every file without changing anything. State is found, missing or create.
-# $world is gog or normal, $research is hard, easy or '' (leave it as it is).
-function Get-Check($root, $world, $pollution, $research, $su, $claim, $load) {
+# The world settings to write. $world is gog, chaos (GoG with Chaos Islands) or normal.
+function Get-WorldTargets($world) {
     $targets = [ordered]@{}
     foreach ($k in $CHANGES.Keys) {
         $targets[$k] = @($CHANGES[$k])
         if ($world -eq 'normal') { $targets[$k] = @($CHANGES[$k] | ForEach-Object { C $_.Cat $_.Key $_.Normal }) }
     }
+    if ($world -eq 'chaos') {
+        $targets[$CHAOS_CFG] = @($targets[$CHAOS_CFG] | ForEach-Object { C $_.Cat $_.Key $(if ($_.Key -eq $CHAOS_KEY) { 'false' } else { $_.Val }) })
+    }
+    return $targets
+}
+
+# Is GoG on right now, with Chaos Islands let in? Comets are checked too, because
+# older versions of this patcher also set $CHAOS_KEY to false, but left comets on.
+function Test-Chaos($root) {
+    $targets = Get-WorldTargets 'chaos'
+    foreach ($k in $CHAOS_CFG, 'DraconicEvolution.cfg') {
+        $path = Resolve-Rel $root $k
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $false }
+        if (@((Get-Plan $path $targets[$k] $false).Items | Where-Object { $_.Status -ne 'OK' }).Count -gt 0) { return $false }
+    }
+    return $true
+}
+
+# Check every file without changing anything. State is found, missing or create.
+# $world is gog, chaos or normal, $research is hard, easy or '' (leave it as it is).
+function Get-Check($root, $world, $pollution, $research, $su, $claim, $load) {
+    $targets = Get-WorldTargets $world
     if ($pollution) { $targets[$POLLUTION_CFG] = $POLLUTION_CHANGES }
     if ($research) { $targets[$RESEARCH_CFG] = @($targets[$RESEARCH_CFG]) + $RESEARCH_CHANGES[$research] }
     if ($su) { $targets[$SU_CFG] = $SU_CFG_CHANGES }
@@ -625,6 +657,11 @@ $XAML = @'
       <RadioButton Name="RadNormal" GroupName="World" Content="_Normal GTNH (turn GoG off)" Margin="18,0,0,0" VerticalContentAlignment="Center"
                    AutomationProperties.Name="World: normal GTNH, turn Garden of Grind off"/>
     </StackPanel>
+    <StackPanel Name="RowChaos" Margin="22,0,0,14">
+      <CheckBox Name="ChkChaos" Content="Let Chaos _Islands generate (late game)"/>
+      <TextBlock Text="Leave off until you need Chaos Crystals. Ore asteroids will then generate in space too."
+                 FontSize="12" Foreground="#555555" TextWrapping="Wrap" Margin="0,4,0,0"/>
+    </StackPanel>
     <CheckBox Name="ChkPollution" Content="Turn off GregTech _pollution" Margin="0,0,0,10"/>
     <CheckBox Name="ChkClaims" Content="Set up _chunk claiming and chunk loading"/>
     <StackPanel Name="RowClaims" Margin="22,8,0,0">
@@ -660,6 +697,7 @@ $XAML = @'
 '@
 
 $NORMAL_NOTE = 'Turning GoG off only affects new chunks: chunks that already exist stay as they are.'
+$CHAOS_NOTE = 'Only new chunks are affected: parts of the End you already visited stay empty.'
 
 function Format-Count($n, $word) { if ($n -eq 1) { "1 $word" } else { "$n $($word)s" } }
 
@@ -703,6 +741,7 @@ function Update-Window {
     $ui.Root = $null
     $su = [bool]$ui.ChkClaims.IsChecked
     $ui.RowClaims.IsEnabled = $su
+    $ui.RowChaos.IsEnabled = -not $ui.RadNormal.IsChecked
 
     $folder = $ui.TxtFolder.Text.Trim().Trim('"')
     if (-not $folder) {
@@ -725,15 +764,16 @@ function Update-Window {
         return
     }
     try {
-        # For a newly chosen folder, start with the research setting it has now.
-        if ($ui.ResearchFor -ne $root) {
+        # For a newly chosen folder, start with the Chaos Islands and research settings it has now.
+        if ($ui.OptionsFor -ne $root) {
+            $ui.ChkChaos.IsChecked = Test-Chaos $root
             $now = Get-Research $root
             $ui.RadHard.IsChecked = $now -eq 'hard'
             $ui.RadEasy.IsChecked = $now -eq 'easy'
-            $ui.ResearchFor = $root
+            $ui.OptionsFor = $root
         }
         $research = if ($ui.RadEasy.IsChecked) { 'easy' } elseif ($ui.RadHard.IsChecked) { 'hard' } else { '' }
-        $world = if ($ui.RadNormal.IsChecked) { 'normal' } else { 'gog' }
+        $world = if ($ui.RadNormal.IsChecked) { 'normal' } elseif ($ui.ChkChaos.IsChecked) { 'chaos' } else { 'gog' }
         $check = Get-Check $root $world ([bool]$ui.ChkPollution.IsChecked) $research $su $claim $load
     } catch {
         Set-Status 'bad' "Couldn't read the configs" $_.Exception.GetBaseException().Message
@@ -751,6 +791,7 @@ function Update-Window {
     } elseif ($changes -gt 0) {
         $hint = 'Close Minecraft before you apply. Every changed file is backed up first.'
         if ($world -eq 'normal') { $hint += " $NORMAL_NOTE" }
+        if ($world -eq 'chaos') { $hint += " $CHAOS_NOTE" }
         Set-Status 'ready' "Ready: $what" $hint
     } else {
         Set-Status 'good' 'Already set up' 'Everything selected here is already set correctly.'
@@ -833,9 +874,9 @@ function Invoke-Safely($action) {
 function New-PatcherWindow {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
     $win = [Windows.Markup.XamlReader]::Parse($XAML)
-    $u = @{ Win = $win; Root = $null; ResearchFor = $null; Timer = [Windows.Threading.DispatcherTimer]::new() }
+    $u = @{ Win = $win; Root = $null; OptionsFor = $null; Timer = [Windows.Threading.DispatcherTimer]::new() }
     foreach ($n in 'BtnFolder', 'TxtFolder', 'BoxStatus', 'TxtStatus', 'TxtHint', 'ChkPollution', 'ChkClaims', 'RowClaims',
-                   'RadGog', 'RadNormal', 'RadHard', 'RadEasy', 'TxtClaim', 'TxtLoad', 'TxtDetails', 'BtnUndo', 'BtnApply') { $u[$n] = $win.FindName($n) }
+                   'RadGog', 'RadNormal', 'RowChaos', 'ChkChaos', 'RadHard', 'RadEasy', 'TxtClaim', 'TxtLoad', 'TxtDetails', 'BtnUndo', 'BtnApply') { $u[$n] = $win.FindName($n) }
     $start = if ($env:GOG_ARG) { $env:GOG_ARG } else { Find-ConfigDir }
     $u.TxtFolder.Text = "$start"
     $u.TxtClaim.Text = "$DEFAULT_CHUNKS"
@@ -847,7 +888,7 @@ function New-PatcherWindow {
     foreach ($n in 'TxtFolder', 'TxtClaim', 'TxtLoad') {
         $u[$n].Add_TextChanged({ $ui.BtnApply.IsEnabled = $false; $ui.Timer.Stop(); $ui.Timer.Start() })
     }
-    foreach ($n in 'ChkPollution', 'ChkClaims', 'RadGog', 'RadNormal', 'RadHard', 'RadEasy') { $u[$n].Add_Click({ Invoke-Safely { Update-Window } }) }
+    foreach ($n in 'ChkPollution', 'ChkClaims', 'ChkChaos', 'RadGog', 'RadNormal', 'RadHard', 'RadEasy') { $u[$n].Add_Click({ Invoke-Safely { Update-Window } }) }
     # Opening the list makes the window taller: move it up if it no longer fits.
     $win.Add_SizeChanged({
         $area = [Windows.SystemParameters]::WorkArea
@@ -896,6 +937,14 @@ Write-Host "If it is running, it can save its old settings over these files when
 
 $world = @{ g = 'gog'; n = 'normal' }[(Ask 'World: g = Garden of Grind, n = normal GTNH (turn GoG off) [g/n]' @('g', 'n'))]
 if ($world -eq 'normal') { Write-Host "  $NORMAL_NOTE" -ForegroundColor Yellow }
+else {
+    Write-Host 'Chaos Islands: only needed late in the game, for Chaos Crystals. Say n until then:'
+    Write-Host '  y also lets ore asteroids generate in the space asteroid belts.'
+    if ((Ask 'Let Chaos Islands generate? [y/n]' @('y', 'n')) -eq 'y') {
+        $world = 'chaos'
+        Write-Host "  $CHAOS_NOTE" -ForegroundColor Yellow
+    }
+}
 $pollution = (Ask 'Turn OFF GregTech pollution? [y/n]' @('y', 'n')) -eq 'y'
 Write-Host 'Thaumcraft research: h = hard (GTNH default), e = easy (buy it with research points), k = keep as it is'
 $research = @{ h = 'hard'; e = 'easy'; k = '' }[(Ask 'Thaumcraft research? [h/e/k]' @('h', 'e', 'k'))]

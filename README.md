@@ -6,6 +6,7 @@ Turns **Garden of Grind** (GoG), the skyblock-style challenge for [GT New Horizo
 
 It can also:
 
+- let Chaos Islands generate late in a GoG run, when you need Chaos Crystals
 - turn off GregTech pollution
 - make Thaumcraft research hard or easy
 - set how many chunks each player can claim and keep loaded
@@ -39,8 +40,17 @@ If a file has several backups, compare their **Date modified**: the one with the
 
 A backup is gone once **Undo last run** has put it back. If the patcher created `ranks.txt` itself, there is no backup: delete the file instead.
 
+## Chaos Islands (late game)
+
+GoG keeps the End empty, so Chaos Islands don't generate either. When you need Chaos Crystals, run the patcher again, tick **Let Chaos Islands generate** and click **Apply**.
+
+- Only new chunks are affected. Parts of the End you already visited stay empty, so look somewhere new.
+- It turns mod world generation back on. The patcher keeps Ender Comets and the other known structures off, but ore asteroids in the space asteroid belts can't be turned off separately.
+- To close it again, untick the box and click **Apply**.
+
 ## Good to know
 
+- **Used an older version of this patcher?** Run it again. It left mod world generation on, so Ender Comets and ore asteroids could still generate. Already visiting Chaos Islands? Then tick **Let Chaos Islands generate** too.
 - Nothing changes until you click **Apply**, or say yes to a file in the text version. **Show every change** lists exactly what will happen.
 - If a file can't be written, for example because the game is running, the patcher stops, shows which files it already changed and leaves the rest alone.
 - Settings that can't be found, for example on another GTNH version, are listed and not changed. Only `hodgepodge.cfg` gets missing settings added.
@@ -59,7 +69,8 @@ These are the Garden of Grind values. **Normal GTNH** sets them back to the GTNH
 | File | Settings |
 |---|---|
 | `config/GregTech/WorldGeneration.cfg` | `generateEndAsteroids=false` |
-| `config/hodgepodge.cfg` | `disableChunkTerrainGeneration=true`, `disableWorldTypeChunkPopulation=true`, `disableModdedChunkPopulation=false` (keeps Chaos Islands) |
+| `config/hodgepodge.cfg` | `disableChunkTerrainGeneration=true`, `disableWorldTypeChunkPopulation=true`, `disableModdedChunkPopulation=true` (`false` if you let Chaos Islands generate) |
+| `config/DraconicEvolution.cfg` | `"Generate Ender Comets"=false` |
 | `config/Natura.cfg` | All clouds and Thornvines off |
 | `config/Thaumcraft.cfg` | `generate_aura_nodes=false`, `generate_structures=false` |
 | `config/TinkersConstruct.cfg` | `slimeIslGenDim0=false` |
