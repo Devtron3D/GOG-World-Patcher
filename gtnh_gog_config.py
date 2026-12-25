@@ -101,25 +101,36 @@ DEFAULT_CHUNKS = 5000
 MAX_CHUNKS = 30000  # hard limit in ServerUtilities
 
 
-def ranks_changes(claim, load):
-    c = [
-        ("serverutilities.claims.max_chunks", str(claim)),
-        ("serverutilities.chunkloader.max_chunks", str(load)),
-        ("serverutilities.chunkloader.load_offline", "true"),
-    ]
-    return {"player": list(c), "vip": list(c), "admin": list(c)}
+# The limits GTNH comes with: rank -> chunks claimed, chunks kept loaded.
+GTNH_LIMITS = {"player": (100, 50), "vip": (500, 100), "admin": (1000, 1000)}
 
 
-def ranks_template(claim, load):
+def ranks_changes(limits, offline):
+    """limits is rank -> (claimed, loaded). offline is "true", "false" or ""
+    (leave it as it is): do chunks stay loaded while the players are offline?
+    GTNH's default is yes."""
+    changes = {}
+    for rank, (claim, load) in limits.items():
+        changes[rank] = [
+            ("serverutilities.claims.max_chunks", str(claim)),
+            ("serverutilities.chunkloader.max_chunks", str(load)),
+        ]
+        if offline:
+            changes[rank].append(("serverutilities.chunkloader.load_offline", offline))
+    return changes
+
+
+def ranks_template(limits, offline):
     """Used only if ranks.txt doesn't exist yet."""
+    offline = offline or "true"
     return f"""// For more info visit https://github.com/GTNewHorizons/ServerUtilities
 
 [player]
 default_player_rank: true
 power: 1
-serverutilities.claims.max_chunks: {claim}
-serverutilities.chunkloader.max_chunks: {load}
-serverutilities.chunkloader.load_offline: true
+serverutilities.claims.max_chunks: {limits['player'][0]}
+serverutilities.chunkloader.max_chunks: {limits['player'][1]}
+serverutilities.chunkloader.load_offline: {offline}
 serverutilities.homes.max: 1
 serverutilities.homes.warmup: 5s
 serverutilities.homes.cooldown: 5s
@@ -128,9 +139,9 @@ serverutilities.homes.cross_dim: false
 [vip]
 power: 20
 serverutilities.chat.name_format: <&bVIP {{name}}&r>
-serverutilities.claims.max_chunks: {claim}
-serverutilities.chunkloader.max_chunks: {load}
-serverutilities.chunkloader.load_offline: true
+serverutilities.claims.max_chunks: {limits['vip'][0]}
+serverutilities.chunkloader.max_chunks: {limits['vip'][1]}
+serverutilities.chunkloader.load_offline: {offline}
 serverutilities.homes.max: 1
 serverutilities.homes.warmup: 0s
 serverutilities.homes.cooldown: 1s
@@ -140,9 +151,9 @@ serverutilities.homes.cross_dim: false
 default_op_rank: true
 power: 100
 serverutilities.chat.name_format: <&2{{name}}&r>
-serverutilities.claims.max_chunks: {claim}
-serverutilities.chunkloader.max_chunks: {load}
-serverutilities.chunkloader.load_offline: true
+serverutilities.claims.max_chunks: {limits['admin'][0]}
+serverutilities.chunkloader.max_chunks: {limits['admin'][1]}
+serverutilities.chunkloader.load_offline: {offline}
 serverutilities.claims.bypass_limits: true
 serverutilities.homes.max: 1
 serverutilities.homes.warmup: 0s
@@ -458,6 +469,89 @@ def find_config_dir():
     return resolve_config_dir(here) or resolve_config_dir(os.getcwd())
 
 
+def current_limits(root):
+    """The chunk limits set right now as rank -> [claimed, loaded] (text), for
+    each of GTNH's ranks in the file. None if ServerUtilities doesn't use any."""
+    cfg, path = find_file(root, SU_CFG), find_file(root, RANKS_FILE)
+    if not cfg or not path or not os.path.isfile(cfg) or not os.path.isfile(path):
+        return None
+    if any(status != "OK" for status, *_ in plan(cfg, SU_CFG_CHANGES)[1]):
+        return None
+    found = {}
+    rank = None
+    for line in read_lines(path):
+        s = line.strip()
+        m = re.match(r"^\[([^\]]+)\]$", s)
+        if m:
+            rank = found.setdefault(m.group(1).strip().lower(), {})
+            continue
+        m = re.match(r"^([A-Za-z_.]+)\s*:\s*(\S+)$", s)
+        if m and rank is not None:
+            rank[m.group(1).lower()] = m.group(2)  # the game uses the last one
+    if "player" not in found:
+        return None
+    return {r: [found[r].get("serverutilities.claims.max_chunks", ""),
+                found[r].get("serverutilities.chunkloader.max_chunks", "")]
+            for r in GTNH_LIMITS if r in found}
+
+
+def format_limits(limits):
+    """For example "100 claimed, 50 loaded per player", or a list if the ranks differ."""
+    text = [f"{claim} claimed, {load} loaded" for claim, load in limits.values()]
+    if len(set(text)) == 1:
+        return f"{text[0]} per player"
+    return "; ".join(f"{r}: {t}" for r, t in zip(limits, text))
+
+
+def world_warning(root, normal):
+    """The settings count for every world of an instance or server. Returns a
+    warning if that matters for worlds that are there already, or ""."""
+    base = os.path.dirname(os.path.abspath(root))
+    # A server has server.properties next to its config folder.
+    server = os.path.isfile(os.path.join(base, "server.properties"))
+    folder = base if server else os.path.join(base, "saves")
+    path = find_file(root, "hodgepodge.cfg")
+    try:
+        names = sorted((n for n in os.listdir(folder)
+                        if os.path.isfile(os.path.join(folder, n, "level.dat"))), key=str.lower)
+    except OSError:
+        return ""
+    if not names or not path or not os.path.isfile(path):
+        return ""
+    terrain = [(cat, key, on) for cat, key, on, off in CHANGES["hodgepodge.cfg"]
+               if key == "B:disableChunkTerrainGeneration"]
+    is_gog = plan(path, terrain)[1][-1][0] == "OK"
+    # Nothing new for these worlds, unless several of them share Garden of Grind.
+    if is_gog != normal and (normal or len(names) == 1):
+        return ""
+    listed = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+    which = f"the world already here ({listed})" if len(names) == 1 else f"all {len(names)} worlds already here ({listed})"
+    new, other = ("normal", "Garden of Grind worlds") if normal else ("empty", "normal worlds")
+    place = "on a separate server" if server else "in a separate instance"
+    return f"Also counts for {which}: new chunks there will be {new}. Keep {other} {place}."
+
+
+def ask_limits(root):
+    """Ask for the chunk limits. Returns what ranks_changes() needs."""
+    now = current_limits(root)
+    ranks = list(now or GTNH_LIMITS)
+    if ask("  Limits for: s = single player or LAN (one for everyone), v = a server (one for each rank) [s/v] ", ["s", "v"]) != "v":
+        claim = ask_number("  How many chunks can each player CLAIM?", DEFAULT_CHUNKS)
+        load = ask_number("  How many chunks can each player CHUNK LOAD?", DEFAULT_CHUNKS)
+        return {r: (claim, load) for r in ranks}, ""
+    limits = {}
+    for r in ranks:
+        start = list(GTNH_LIMITS[r])
+        for i, text in enumerate(now[r] if now else []):
+            if text.isdecimal() and int(text) <= MAX_CHUNKS:
+                start[i] = int(text)
+        claim = ask_number(f"  Rank {r}: how many chunks can each one CLAIM?", start[0])
+        load = ask_number(f"  Rank {r}: how many chunks can each one CHUNK LOAD?", start[1])
+        limits[r] = (claim, load)
+    offline = ask("  Keep chunks loaded while players are offline? [y/n] ", ["y", "n"])
+    return limits, {"y": "true", "n": "false"}.get(offline, "")
+
+
 def ask(prompt, options):
     while True:
         try:
@@ -536,6 +630,9 @@ def main():
             targets[CHAOS_CFG] = [(cat, key, "false" if key == CHAOS_KEY else val)
                                   for cat, key, val in targets[CHAOS_CFG]]
             print("  Only new chunks are affected: parts of the End you already visited stay empty.")
+    warning = world_warning(root, normal)
+    if warning:
+        print(f"  NOTE: {warning}")
     if ask("Turn OFF GregTech pollution? [y/n] ", ["y", "n"]) == "y":
         targets[POLLUTION_CFG] = POLLUTION_CHANGES
     print("Thaumcraft research: h = hard (GTNH default), e = easy (buy it with research points), k = keep as it is")
@@ -544,8 +641,7 @@ def main():
         targets[RESEARCH_CFG] = targets[RESEARCH_CFG] + RESEARCH_CHANGES[research]
     su = ask("Also set up ServerUtilities chunk claiming and chunk loading? [y/n] ", ["y", "n"]) == "y"
     if su:
-        claim = ask_number("  How many chunks can each player CLAIM?", DEFAULT_CHUNKS)
-        load = ask_number("  How many chunks can each player CHUNK LOAD?", DEFAULT_CHUNKS)
+        limits, offline = ask_limits(root)
         targets[SU_CFG] = SU_CFG_CHANGES
     print()
 
@@ -578,7 +674,7 @@ def main():
     if not su:
         pass
     elif os.path.isfile(path):
-        replan = functools.partial(plan_ranks, path, ranks_changes(claim, load))
+        replan = functools.partial(plan_ranks, path, ranks_changes(limits, offline))
         new_lines, items = replan()
         found_any += 1
         print(f"[found] {rel}")
@@ -588,8 +684,8 @@ def main():
             todo.append((rel, path, new_lines, items, replan))
     else:
         print(f"[MISSING FILE] {rel}")
-        print(f"  CREATE  will be created with {claim} claimed / {load} loaded chunks per player")
-        todo.append((rel, path, ranks_template(claim, load).splitlines(), [("ADD",)], None))
+        print(f"  CREATE  will be created with these chunk limits: {format_limits(limits)}")
+        todo.append((rel, path, ranks_template(limits, offline).splitlines(), [("ADD",)], None))
     if su:
         print()
 
