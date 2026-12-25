@@ -52,7 +52,7 @@ GoG keeps the End empty, so Chaos Islands don't generate either. When you need C
 
 - **Used an older version of this patcher?** Run it again. It left mod world generation on, so Ender Comets and ore asteroids could still generate. Already visiting Chaos Islands? Then tick **Let Chaos Islands generate** too.
 - Nothing changes until you click **Apply**, or say yes to a file in the text version. **Show what will change** lists everything Garden of Grind (or your other choices) will switch on, off or set, in plain words. The text version always shows this list first.
-- If a file can't be written, for example because the game is running, the patcher stops, shows which files it already changed and leaves the rest alone.
+- If a file can't be written, for example because the game is running, or needs different changes than the ones you were shown, the patcher stops, shows which files it already changed and leaves the rest alone.
 - If a file or setting can't be found, for example on another GTNH version, you get a warning that names it before anything is changed. You can cancel, or skip what is missing and change the rest. Only `hodgepodge.cfg` gets missing settings added.
 - If you set up chunk claiming: the limits add up across a team, loaded chunks keep running while players are offline, and thousands of them will slow the game down.
 - Prefer text questions on Windows? Run `gtnh_gog_config.cmd /text`.
