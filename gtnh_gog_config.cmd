@@ -266,6 +266,7 @@ function Get-Plan($path, $changes, $allowAdd) {
     $items = [System.Collections.Generic.List[object]]::new()
     $replace = @{}
     $insert = @{}
+    $closedAt = @{}   # category -> its first closing-brace line
     $stack = [System.Collections.Generic.List[string]]::new()
 
     for ($i = 0; $i -lt $lines.Count; $i++) {
@@ -278,28 +279,15 @@ function Get-Plan($path, $changes, $allowAdd) {
         elseif (($line -match $CLOSE_RE) -and $stack.Count -gt 0) {
             $cat = $stack[$stack.Count - 1]
             $stack.RemoveAt($stack.Count - 1)
-            $missing = @($pending | Where-Object { $_.Cat.ToLower() -eq $cat })
-            if ($missing.Count -gt 0) {
-                foreach ($c in $missing) { [void]$pending.Remove($c) }
-                if ($allowAdd) {
-                    $indent = ([regex]::Match($line, '^(\s*)')).Groups[1].Value + '    '
-                    $insert[$i] = @($missing | ForEach-Object { "$indent$($_.Key)=$($_.Val)" })
-                    foreach ($c in $missing) {
-                        $items.Add((New-Item4 'ADD' $c.Cat $c.Key $c.Val "line not in file, will be added at line $($i + 1)"))
-                    }
-                } else {
-                    foreach ($c in $missing) {
-                        $items.Add((New-Item4 'NOCAT' $c.Cat $c.Key $c.Val "line not found in [$($c.Cat)] - NOT added; check the setting name for your GTNH version"))
-                    }
-                }
-            }
+            if (-not $closedAt.ContainsKey($cat)) { $closedAt[$cat] = $i }
         }
         elseif ($line.Contains('=') -and $stack.Count -gt 0) {
             $cat = $stack[$stack.Count - 1]
             $idx = $line.IndexOf('=')
             $key = $line.Substring(0, $idx)
             $val = $line.Substring($idx + 1)
-            foreach ($c in @($pending)) {
+            # Check repeated lines too, so none is left with the old value.
+            foreach ($c in $changes) {
                 if ($c.Cat.ToLower() -eq $cat -and $key.Trim() -eq $c.Key) {
                     if ($val.Trim() -eq $c.Val) {
                         $items.Add((New-Item4 'OK' $c.Cat $c.Key $c.Val "already $($c.Val) (line $($i + 1))"))
@@ -314,8 +302,20 @@ function Get-Plan($path, $changes, $allowAdd) {
             }
         }
     }
+    # Only now is it certain that a setting is missing: a category can appear twice.
     foreach ($c in $pending) {
-        $items.Add((New-Item4 'NOCAT' $c.Cat $c.Key $c.Val "section '$($c.Cat)' not found - set $($c.Key)=$($c.Val) manually"))
+        $cat = $c.Cat.ToLower()
+        if (-not $closedAt.ContainsKey($cat)) {
+            $items.Add((New-Item4 'NOCAT' $c.Cat $c.Key $c.Val "section '$($c.Cat)' not found - set $($c.Key)=$($c.Val) manually"))
+        } elseif (-not $allowAdd) {
+            $items.Add((New-Item4 'NOCAT' $c.Cat $c.Key $c.Val "line not found in [$($c.Cat)] - NOT added; check the setting name for your GTNH version"))
+        } else {
+            $at = $closedAt[$cat]
+            $indent = ([regex]::Match($lines[$at], '^(\s*)')).Groups[1].Value + '    '
+            if (-not $insert.ContainsKey($at)) { $insert[$at] = @() }
+            $insert[$at] += "$indent$($c.Key)=$($c.Val)"
+            $items.Add((New-Item4 'ADD' $c.Cat $c.Key $c.Val "line not in file, will be added at line $($at + 1)"))
+        }
     }
     [pscustomobject]@{ NewLines = (Build-NewLines $lines $replace $insert); Items = $items }
 }
@@ -447,7 +447,8 @@ function Get-Research($root) {
     $path = Resolve-Rel $root $RESEARCH_CFG
     if (Test-Path -LiteralPath $path -PathType Leaf) {
         foreach ($r in 'hard', 'easy') {
-            if (@((Get-Plan $path $RESEARCH_CHANGES[$r] $false).Items)[0].Status -eq 'OK') { return $r }
+            # [-1]: if the line is repeated, the last one counts.
+            if (@((Get-Plan $path $RESEARCH_CHANGES[$r] $false).Items)[-1].Status -eq 'OK') { return $r }
         }
     }
     return ''
@@ -478,6 +479,31 @@ function Test-Chaos($root) {
     return $true
 }
 
+# Plan one file of a check, from what is in the file right now.
+function Get-FilePlan($f) {
+    if ($f.RelKey -eq $RANKS_FILE) { return Get-RanksPlan $f.Path $f.Changes }
+    return Get-Plan $f.Path $f.Changes $f.AllowAdd
+}
+
+# The lines to write for a checked file. The file is read again, so anything saved
+# to it since the check is kept. Stops if it now needs other changes than the ones shown.
+function Get-FreshLines($f) {
+    $same = $false
+    $lines = $f.NewLines
+    $there = Test-Path -LiteralPath $f.Path -PathType Leaf
+    if ($f.State -eq 'create') { $same = -not $there }
+    elseif ($there) {
+        $plan = Get-FilePlan $f
+        $lines = $plan.NewLines
+        $was, $now = foreach ($items in $f.Items, $plan.Items) {
+            @($items | Where-Object { $_.Status -eq 'CHANGE' -or $_.Status -eq 'ADD' } | ForEach-Object { "$($_.Status) $($_.Cat) $($_.Key)" } | Sort-Object) -join '|'
+        }
+        $same = $was -eq $now
+    }
+    if (-not $same) { throw 'The file changed after it was checked, so it was left as it is. Check it again before changing it.' }
+    return ,$lines
+}
+
 # Check every file without changing anything. State is found, missing or create.
 # $world is gog, chaos or normal, $research is hard, easy or '' (leave it as it is).
 function Get-Check($root, $world, $pollution, $research, $su, $claim, $load) {
@@ -491,13 +517,13 @@ function Get-Check($root, $world, $pollution, $research, $su, $claim, $load) {
     foreach ($relKey in $targets.Keys) {
         $path = Resolve-Rel $root $relKey
         $rel = $relKey.Replace('../', '')
-        $f = [pscustomobject]@{ RelKey = $relKey; Rel = $rel; Path = $path; State = 'missing'; Items = @(); NewLines = $null; Count = 0 }
+        $f = [pscustomobject]@{ RelKey = $relKey; Rel = $rel; Path = $path; State = 'missing'; Items = @(); NewLines = $null; Count = 0; Changes = $targets[$relKey]; AllowAdd = $ALLOW_ADD -contains $rel }
         $files.Add($f)
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
             $problems.Add("$($rel): FILE NOT FOUND - launch the instance once to generate it")
             continue
         }
-        $plan = Get-Plan $path $targets[$relKey] ($ALLOW_ADD -contains $rel)
+        $plan = Get-FilePlan $f
         $f.State = 'found'; $f.Items = $plan.Items; $f.NewLines = $plan.NewLines
         foreach ($it in $plan.Items) { if ($it.Status -eq 'NOCAT') { $problems.Add("$($rel): $($LABELS[$it.Key]) ($($it.Key)) - $($it.Detail)") } }
     }
@@ -506,10 +532,10 @@ function Get-Check($root, $world, $pollution, $research, $su, $claim, $load) {
     if ($su) {
         $path = Resolve-Rel $root $RANKS_FILE
         $rel = $RANKS_FILE.Replace('../', '')
-        $f = [pscustomobject]@{ RelKey = $RANKS_FILE; Rel = $rel; Path = $path; State = 'create'; Items = @(); NewLines = $null; Count = 1 }
+        $f = [pscustomobject]@{ RelKey = $RANKS_FILE; Rel = $rel; Path = $path; State = 'create'; Items = @(); NewLines = $null; Count = 1; Changes = (Get-RanksChanges $claim $load); AllowAdd = $true }
         $files.Add($f)
         if (Test-Path -LiteralPath $path -PathType Leaf) {
-            $plan = Get-RanksPlan $path (Get-RanksChanges $claim $load)
+            $plan = Get-FilePlan $f
             $f.State = 'found'; $f.Items = $plan.Items; $f.NewLines = $plan.NewLines
             foreach ($it in $plan.Items) { if ($it.Status -eq 'NOCAT') { $problems.Add("$($rel): $($it.Detail)") } }
         } else {
@@ -569,21 +595,25 @@ function New-Run($root) {
     $runs = Read-Runs $root
     $run = [pscustomobject]@{ Time = (Get-Date).ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture); Files = [System.Collections.Generic.List[object]]::new() }
     $runs.Add($run)
-    [pscustomobject]@{ Root = $root; Runs = $runs; Current = $run }
+    [pscustomobject]@{ Root = $root; Runs = $runs; Current = $run; UndoError = '' }
 }
 
 # Write one checked file and remember it for undo. Returns the backup's name
 # ('' if the file is new).
 function Invoke-Change($run, $t) {
-    $bak = Write-Cfg $t.Path $t.NewLines
+    $bak = Write-Cfg $t.Path (Get-FreshLines $t)
     $bakName = if ($bak) { Split-Path $bak -Leaf } else { '' }
     $note = if ($bakName) { "backup: $bakName" } else { 'newly created' }
     $CHANGED.Add("$($t.Rel) ($note)")
     # The change itself worked, so a problem with the undo list is not an error.
+    # UndoError lets the window tell the user about it.
     try {
         $run.Current.Files.Add([pscustomobject]@{ RelKey = $t.RelKey; Backup = $bakName; Hash = (Get-Hash $t.Path) })
         Save-Runs $run.Root $run.Runs
-    } catch { Write-Host "  (Could not save the undo list: $($_.Exception.Message))" -ForegroundColor Yellow }
+    } catch {
+        $run.UndoError = $_.Exception.GetBaseException().Message
+        Write-Host "  (Could not save the undo list: $($run.UndoError))" -ForegroundColor Yellow
+    }
     return $bakName
 }
 
@@ -602,6 +632,10 @@ function Get-Undo($root) {
             Lost = [bool]$bak -and -not (Test-Path -LiteralPath $bak -PathType Leaf)
         }
     }
+    # An undo that stopped half way may have put a file back already: that is not an edit.
+    foreach ($f in $files) {
+        if ($f.Edited -and $f.Backup -and -not $f.Lost -and (Get-Hash $f.Path) -eq (Get-Hash $f.Backup)) { $f.Edited = $false }
+    }
     [pscustomobject]@{ Root = $root; Runs = $runs; Run = $last; Files = @($files) }
 }
 
@@ -609,6 +643,7 @@ function Get-Undo($root) {
 # version is kept as an extra backup. Returns the files whose backup is gone.
 function Invoke-Undo($undo) {
     $lost = [System.Collections.Generic.List[string]]::new()
+    Save-Runs $undo.Root $undo.Runs   # stops here, before any file is touched, if the list can't be written
     foreach ($f in $undo.Files) {
         if ($f.Lost) {
             $lost.Add($f.Rel)
@@ -616,7 +651,6 @@ function Invoke-Undo($undo) {
             if ($f.Edited) { Copy-Item -LiteralPath $f.Path -Destination (Get-BackupPath $f.Path) }
             if ($f.Backup) {
                 Copy-Item -LiteralPath $f.Backup -Destination $f.Path
-                Remove-Item -LiteralPath $f.Backup -Force
             } elseif ($f.Exists) {
                 Remove-Item -LiteralPath $f.Path
             }
@@ -624,6 +658,9 @@ function Invoke-Undo($undo) {
         # Save after each file, so a retry after an error continues from here.
         [void]$undo.Run.Files.Remove($f.Entry)
         Save-Runs $undo.Root $undo.Runs
+        # The backup goes last: until the list is saved, a retry still needs it.
+        # The file is back by now, so a backup that can't be deleted is no problem.
+        if ($f.Backup -and -not $f.Lost) { try { Remove-Item -LiteralPath $f.Backup -Force } catch { } }
     }
     return ,$lost
 }
@@ -894,6 +931,14 @@ function Invoke-PreviewClick {
     [void]$win.ShowDialog()
 }
 
+# Tell the user if Undo last run can't put this run back.
+function Show-UndoError($run) {
+    if (-not $run.UndoError) { return }
+    $msg = "The files were changed, but this run could not be saved for Undo last run:`n$($run.UndoError)`n`n"
+    $msg += 'Undo last run may skip this run and go back to an older one. To undo this run, use the .bak files saved next to the changed files.'
+    [void](Show-Box $msg 'OK' 'Warning')
+}
+
 function Invoke-ApplyClick {
     $check = Update-Window   # check again, in case a file changed in the meantime
     if ($null -eq $check -or $check.Todo.Count -eq 0) { return }
@@ -912,9 +957,12 @@ function Invoke-ApplyClick {
     foreach ($t in $check.Todo) {
         try { [void](Invoke-Change $run $t) } catch {
             $msg = "Could not write $($t.Rel):`n$($_.Exception.GetBaseException().Message)`n`nIs the file open in another program, read-only, or is Minecraft running?`n`n"
-            $msg += if ($done -gt 0) { "$(Format-Count $done 'file') had already been changed. Use Undo last run to put them back, or fix the problem and click Apply again." } else { 'No files were changed.' }
+            $msg += if ($done -eq 0) { 'No files were changed.' }
+                    elseif ($run.UndoError) { "$(Format-Count $done 'file') had already been changed. Fix the problem and click Apply again." }
+                    else { "$(Format-Count $done 'file') had already been changed. Use Undo last run to put them back, or fix the problem and click Apply again." }
             [void](Update-Window)
             [void](Show-Box $msg 'OK' 'Error')
+            Show-UndoError $run
             return
         }
         $done++
@@ -925,6 +973,7 @@ function Invoke-ApplyClick {
         if ($after.Problems.Count -eq 0) { Set-Status 'good' "Done: $(Format-Count $done 'file') changed" $hint }
         else { Set-Status 'warn' "Done: $(Format-Count $done 'file') changed, $(Format-Count $after.Problems.Count 'item') not found and skipped" $hint }
     }
+    Show-UndoError $run
 }
 
 function Invoke-UndoClick {
@@ -935,7 +984,7 @@ function Invoke-UndoClick {
         return
     }
     if ($null -eq $undo) { [void](Update-Window); return }
-    $q = "Undo the run from $($undo.Run.Time)?`n`nThis puts back $(Format-Count $undo.Files.Count 'file') as before that run. Close Minecraft first."
+    $q = "Undo the run from $($undo.Run.Time)?`n`nFolder: $($undo.Root)`n`nThis puts back $(Format-Count $undo.Files.Count 'file') as before that run. Close Minecraft first."
     $edited = @($undo.Files | Where-Object { $_.Edited }).Count
     if ($edited -gt 0) {
         $q += "`n`n$(Format-Count $edited 'file') changed after that run, by the game or by you. The current version will be kept as an extra .bak file."
@@ -988,7 +1037,7 @@ function New-PatcherWindow {
     $u.Timer.Interval = [TimeSpan]::FromMilliseconds(400)
     $u.Timer.Add_Tick({ Invoke-Safely { Update-Window } })
     foreach ($n in 'TxtFolder', 'TxtClaim', 'TxtLoad') {
-        $u[$n].Add_TextChanged({ $ui.BtnApply.IsEnabled = $ui.BtnPreview.IsEnabled = $false; $ui.Timer.Stop(); $ui.Timer.Start() })
+        $u[$n].Add_TextChanged({ $ui.BtnApply.IsEnabled = $ui.BtnPreview.IsEnabled = $ui.BtnUndo.IsEnabled = $false; $ui.Timer.Stop(); $ui.Timer.Start() })
     }
     foreach ($n in 'ChkPollution', 'ChkClaims', 'ChkChaos', 'RadGog', 'RadNormal', 'RadHard', 'RadEasy') { $u[$n].Add_Click({ Invoke-Safely { Update-Window } }) }
     # A longer message makes the window taller: move it up if it no longer fits.

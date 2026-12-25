@@ -15,6 +15,7 @@ without changing anything. Then it asks before changing each file.
 Each changed file is backed up as <name>.bak before editing. An existing
 .bak is never overwritten: later backups get the date and time in the name.
 """
+import functools
 import os
 import re
 import shutil
@@ -222,7 +223,9 @@ def find_file(root, rel):
             continue
         if not os.path.isdir(cur):
             return None
-        match = next((n for n in os.listdir(cur) if n.lower() == part.lower()), None)
+        names = os.listdir(cur)
+        # The exact name wins: Linux allows both spellings next to each other.
+        match = part if part in names else next((n for n in names if n.lower() == part.lower()), None)
         if match is None:
             return None
         cur = os.path.join(cur, match)
@@ -264,32 +267,19 @@ def plan(path, changes, allow_add=False):
     items = []
     replace = {}  # line index -> new text
     insert = {}   # closing-brace line index -> [lines to insert before it]
+    closed_at = {}  # category -> its first closing-brace line index
     stack = []
     for i, line in enumerate(lines):
         m = OPEN_RE.match(line)
         if m:
             stack.append((m.group(1) or m.group(2)).lower())
         elif CLOSE_RE.match(line) and stack:
-            cat = stack.pop()
-            missing = [c for c in pending if c[0].lower() == cat]
-            if missing and not allow_add:
-                for c in missing:
-                    items.append(("NOCAT", c[0], c[1], c[2],
-                                  f"line not found in [{c[0]}] - NOT added; check the "
-                                  f"setting name for your GTNH version"))
-                    pending.remove(c)
-                missing = []
-            if missing:
-                indent = re.match(r"^(\s*)", line).group(1) + "    "
-                insert[i] = [f"{indent}{c[1]}={c[2]}" for c in missing]
-                for c in missing:
-                    items.append(("ADD", c[0], c[1], c[2],
-                                  f"line not in file, will be added at line {i + 1}"))
-                    pending.remove(c)
+            closed_at.setdefault(stack.pop(), i)
         elif "=" in line and stack:
             cat = stack[-1]
             key, _, val = line.partition("=")
-            for c in pending:
+            # Check repeated lines too, so none is left with the old value.
+            for c in changes:
                 if c[0].lower() == cat and norm_key(key) == norm_key(c[1]):
                     if val.strip().lower() == c[2]:
                         items.append(("OK", c[0], c[1], c[2],
@@ -299,12 +289,25 @@ def plan(path, changes, allow_add=False):
                         replace[i] = f"{indent}{key.strip()}={c[2]}"
                         items.append(("CHANGE", c[0], c[1], c[2],
                                       f"{val.strip()} -> {c[2]} (line {i + 1})"))
-                    pending.remove(c)
+                    if c in pending:
+                        pending.remove(c)
                     break
 
+    # Only now is it certain that a setting is missing: a category can appear twice.
     for c in pending:
-        items.append(("NOCAT", c[0], c[1], c[2],
-                      f"section '{c[0]}' not found - set {c[1]}={c[2]} manually"))
+        at = closed_at.get(c[0].lower())
+        if at is None:
+            items.append(("NOCAT", c[0], c[1], c[2],
+                          f"section '{c[0]}' not found - set {c[1]}={c[2]} manually"))
+        elif not allow_add:
+            items.append(("NOCAT", c[0], c[1], c[2],
+                          f"line not found in [{c[0]}] - NOT added; check the "
+                          f"setting name for your GTNH version"))
+        else:
+            indent = re.match(r"^(\s*)", lines[at]).group(1) + "    "
+            insert.setdefault(at, []).append(f"{indent}{c[1]}={c[2]}")
+            items.append(("ADD", c[0], c[1], c[2],
+                          f"line not in file, will be added at line {at + 1}"))
 
     new_lines = []
     for i, line in enumerate(lines):
@@ -367,6 +370,23 @@ def plan_ranks(path, changes):
         new_lines.append(replace.get(i, line))
     new_lines.extend(insert.get(len(lines), []))
     return new_lines, items
+
+
+def fresh_lines(path, new_lines, items, replan):
+    """The lines to write for a checked file (replan is None if it is a new file).
+
+    The file is read again, so anything saved to it since the check is kept.
+    Stops if it now needs other changes than the ones shown.
+    """
+    if replan is None:
+        same = not os.path.exists(path)
+    else:
+        new_lines, now = replan()
+        was, now = (sorted(i[:3] for i in x if i[0] in ("CHANGE", "ADD")) for x in (items, now))
+        same = was == now
+    if not same:
+        raise OSError("the file changed after it was checked, so it was left as it is. Run this again.")
+    return new_lines
 
 
 def backup_path(path):
@@ -542,14 +562,15 @@ def main():
             print("  !!      file not found - launch the instance once to generate it\n")
             problems.append(f"{rel}: FILE NOT FOUND - launch the instance once to generate it")
             continue
-        new_lines, items = plan(path, changes, allow_add=rel in ALLOW_ADD)
+        replan = functools.partial(plan, path, changes, allow_add=rel in ALLOW_ADD)
+        new_lines, items = replan()
         found_any += 1
         print(f"[found] {rel}")
         print_items(items)
         problems += [f"{rel}: {LABELS.get(key, key)} ({key}) - {detail}" for status, _, key, _, detail in items if status == "NOCAT"]
         print()
         if any(s in ("CHANGE", "ADD") for s, *_ in items):
-            todo.append((rel, path, new_lines, items))
+            todo.append((rel, path, new_lines, items, replan))
 
     # ServerUtilities ranks.txt (outside the config folder)
     rel = "serverutilities/server/ranks.txt"
@@ -557,17 +578,18 @@ def main():
     if not su:
         pass
     elif os.path.isfile(path):
-        new_lines, items = plan_ranks(path, ranks_changes(claim, load))
+        replan = functools.partial(plan_ranks, path, ranks_changes(claim, load))
+        new_lines, items = replan()
         found_any += 1
         print(f"[found] {rel}")
         print_items(items)
         problems += [f"{rel}: {detail}" for status, *_, detail in items if status == "NOCAT"]
         if any(s in ("CHANGE", "ADD") for s, *_ in items):
-            todo.append((rel, path, new_lines, items))
+            todo.append((rel, path, new_lines, items, replan))
     else:
         print(f"[MISSING FILE] {rel}")
         print(f"  CREATE  will be created with {claim} claimed / {load} loaded chunks per player")
-        todo.append((rel, path, ranks_template(claim, load).splitlines(), [("ADD",)]))
+        todo.append((rel, path, ranks_template(claim, load).splitlines(), [("ADD",)], None))
     if su:
         print()
 
@@ -598,14 +620,14 @@ def main():
         return
 
     # 2) Ask before changing each file.
-    count = sum(1 for *_, items in todo for s, *_ in items if s in ("CHANGE", "ADD"))
+    count = sum(1 for _, _, _, items, _ in todo for s, *_ in items if s in ("CHANGE", "ADD"))
     print("=== Apply changes ===")
     print(f"Everything that will change is listed above: {count} change{'' if count == 1 else 's'} "
           f"in {len(todo)} file{'' if len(todo) == 1 else 's'}.")
     print("Nothing has been changed yet.")
     print("For each file: y = change it, n = skip it, a = change all remaining, q = quit\n")
     apply_all = False
-    for rel, path, new_lines, items in todo:
+    for rel, path, new_lines, items, replan in todo:
         n = sum(1 for s, *_ in items if s in ("CHANGE", "ADD"))
         verb = "Create" if not os.path.exists(path) else f"Apply {n} change(s) to"
         if not apply_all:
@@ -619,7 +641,7 @@ def main():
             if ans == "a":
                 apply_all = True
         try:
-            bak = write(path, new_lines)
+            bak = write(path, fresh_lines(path, new_lines, items, replan))
         except OSError as e:
             print(f"\n  ERROR: could not write {rel}: {e}")
             print("  (Is the file open in another program, read-only, or is Minecraft running?)")
