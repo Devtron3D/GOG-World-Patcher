@@ -143,26 +143,32 @@ $RANKS_FILE = '../serverutilities/server/ranks.txt'
 $DEFAULT_CHUNKS = 5000
 $MAX_CHUNKS = 30000   # hard limit in ServerUtilities
 
-function Get-RanksChanges($claim, $load) {
+# The limits GTNH comes with: rank -> chunks claimed, chunks kept loaded.
+$GTNH_LIMITS = [ordered]@{ player = @(100, 50); vip = @(500, 100); admin = @(1000, 1000) }
+
+# $limits is rank -> (claimed, loaded). $offline is true, false or '' (leave it as it is):
+# do chunks stay loaded while the players are offline? GTNH's default is yes.
+function Get-RanksChanges($limits, $offline) {
     $list = @()
-    foreach ($r in @('player', 'vip', 'admin')) {
-        $list += (C $r 'serverutilities.claims.max_chunks' "$claim")
-        $list += (C $r 'serverutilities.chunkloader.max_chunks' "$load")
-        $list += (C $r 'serverutilities.chunkloader.load_offline' 'true')
+    foreach ($r in $limits.Keys) {
+        $list += (C $r 'serverutilities.claims.max_chunks' "$($limits[$r][0])")
+        $list += (C $r 'serverutilities.chunkloader.max_chunks' "$($limits[$r][1])")
+        if ($offline) { $list += (C $r 'serverutilities.chunkloader.load_offline' $offline) }
     }
     return ,$list
 }
 
-function Get-RanksTemplate($claim, $load) {
+function Get-RanksTemplate($limits, $offline) {
+    if (-not $offline) { $offline = 'true' }
     return @"
 // For more info visit https://github.com/GTNewHorizons/ServerUtilities
 
 [player]
 default_player_rank: true
 power: 1
-serverutilities.claims.max_chunks: $claim
-serverutilities.chunkloader.max_chunks: $load
-serverutilities.chunkloader.load_offline: true
+serverutilities.claims.max_chunks: $($limits['player'][0])
+serverutilities.chunkloader.max_chunks: $($limits['player'][1])
+serverutilities.chunkloader.load_offline: $offline
 serverutilities.homes.max: 1
 serverutilities.homes.warmup: 5s
 serverutilities.homes.cooldown: 5s
@@ -171,9 +177,9 @@ serverutilities.homes.cross_dim: false
 [vip]
 power: 20
 serverutilities.chat.name_format: <&bVIP {name}&r>
-serverutilities.claims.max_chunks: $claim
-serverutilities.chunkloader.max_chunks: $load
-serverutilities.chunkloader.load_offline: true
+serverutilities.claims.max_chunks: $($limits['vip'][0])
+serverutilities.chunkloader.max_chunks: $($limits['vip'][1])
+serverutilities.chunkloader.load_offline: $offline
 serverutilities.homes.max: 1
 serverutilities.homes.warmup: 0s
 serverutilities.homes.cooldown: 1s
@@ -183,9 +189,9 @@ serverutilities.homes.cross_dim: false
 default_op_rank: true
 power: 100
 serverutilities.chat.name_format: <&2{name}&r>
-serverutilities.claims.max_chunks: $claim
-serverutilities.chunkloader.max_chunks: $load
-serverutilities.chunkloader.load_offline: true
+serverutilities.claims.max_chunks: $($limits['admin'][0])
+serverutilities.chunkloader.max_chunks: $($limits['admin'][1])
+serverutilities.chunkloader.load_offline: $offline
 serverutilities.claims.bypass_limits: true
 serverutilities.homes.max: 1
 serverutilities.homes.warmup: 0s
@@ -482,21 +488,68 @@ function Get-Current($root, $cfg, $changes) {
     return ''
 }
 
-# The chunk limits players have right now, or $null if ServerUtilities doesn't use any.
+# The chunk limits set right now, or $null if ServerUtilities doesn't use any.
+# Ranks is rank -> (claimed, loaded), for each of GTNH's ranks that is in the file.
 function Get-Limits($root) {
     $cfg = Resolve-Rel $root $SU_CFG
-    $ranks = Resolve-Rel $root $RANKS_FILE
-    foreach ($p in $cfg, $ranks) { if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { return $null } }
+    $path = Resolve-Rel $root $RANKS_FILE
+    foreach ($p in $cfg, $path) { if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { return $null } }
     if (@((Get-Plan $cfg $SU_CFG_CHANGES $false).Items | Where-Object { $_.Status -ne 'OK' }).Count -gt 0) { return $null }
-    $now = @{}
+    $found = @{}
     $rank = ''
-    foreach ($line in (Read-Lines $ranks)) {
+    foreach ($line in (Read-Lines $path)) {
         $s = $line.Trim()
-        if ($s -match '^\[([^\]]+)\]$') { $rank = $Matches[1].Trim() }
-        elseif ($rank -eq 'player' -and $s -match '^serverutilities\.(claims|chunkloader)\.max_chunks\s*:\s*([0-9]+)$') { $now[$Matches[1]] = $Matches[2] }
+        if ($s -match '^\[([^\]]+)\]$') {
+            $rank = $Matches[1].Trim().ToLower()
+            if (-not $found.ContainsKey($rank)) { $found[$rank] = @{} }
+        } elseif ($rank -and $s -match '^([a-z_.]+)\s*:\s*(\S+)$') { $found[$rank][$Matches[1]] = $Matches[2] }   # the game uses the last one
     }
-    if ($now.Count -lt 2) { return $null }
-    return [pscustomobject]@{ Claim = $now['claims']; Load = $now['chunkloader'] }
+    if (-not $found.ContainsKey('player')) { return $null }
+    $ranks = [ordered]@{}
+    $offline = 'false'
+    foreach ($r in $GTNH_LIMITS.Keys) {
+        if (-not $found.ContainsKey($r)) { continue }
+        $ranks[$r] = @("$($found[$r]['serverutilities.claims.max_chunks'])", "$($found[$r]['serverutilities.chunkloader.max_chunks'])")
+        if ($found[$r]['serverutilities.chunkloader.load_offline'] -ne 'false') { $offline = 'true' }
+    }
+    return [pscustomobject]@{ Ranks = $ranks; Offline = $offline }
+}
+
+# For example "100 claimed, 50 loaded per player", or a list if the ranks differ.
+function Format-Limits($limits) {
+    $all = @($limits.Keys | ForEach-Object { "$($limits[$_][0]) claimed, $($limits[$_][1]) loaded" })
+    if (@($all | Select-Object -Unique).Count -eq 1) { return "$($all[0]) per player" }
+    return @($limits.Keys | ForEach-Object { "$($_): $($limits[$_][0]) claimed, $($limits[$_][1]) loaded" }) -join '; '
+}
+
+# A server has server.properties next to its config folder.
+function Test-Server($root) {
+    $dir = Split-Path $root -Parent
+    return $dir -and (Test-Path -LiteralPath (Join-Path $dir 'server.properties') -PathType Leaf)
+}
+
+# The settings count for every world of an instance or server. Returns a warning if that
+# matters for worlds that are there already, or ''.
+function Get-WorldWarning($root, $world) {
+    $server = Test-Server $root
+    $dir = Split-Path $root -Parent
+    if (-not $dir) { return '' }
+    if (-not $server) { $dir = Join-Path $dir 'saves' }
+    if (-not (Test-Path -LiteralPath $dir -PathType Container)) { return '' }
+    $names = @(Get-ChildItem -LiteralPath $dir -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'level.dat') -PathType Leaf } | ForEach-Object { $_.Name })
+    $path = Resolve-Rel $root 'hodgepodge.cfg'
+    if ($names.Count -eq 0 -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { return '' }
+    $gog = $world -ne 'normal'
+    $terrain = @($CHANGES['hodgepodge.cfg'] | Where-Object { $_.Key -eq 'B:disableChunkTerrainGeneration' })
+    $isGog = @((Get-Plan $path $terrain $false).Items)[-1].Status -eq 'OK'
+    # Nothing new for these worlds, unless several of them share Garden of Grind.
+    if ($gog -eq $isGog -and -not ($gog -and $names.Count -gt 1)) { return '' }
+    $list = ($names | Select-Object -First 3) -join ', '
+    if ($names.Count -gt 3) { $list += " and $($names.Count - 3) more" }
+    $which = if ($names.Count -eq 1) { "the world already here ($list)" } else { "all $($names.Count) worlds already here ($list)" }
+    $new, $other = if ($gog) { 'empty', 'normal worlds' } else { 'normal', 'Garden of Grind worlds' }
+    $place = if ($server) { 'on a separate server' } else { 'in a separate instance' }
+    return "Also counts for $($which): new chunks there will be $new. Keep $other $place."
 }
 
 # The name of the instance a config folder belongs to, and the folder that instance is in.
@@ -560,12 +613,13 @@ function Get-FreshLines($f) {
 
 # Check every file without changing anything. State is found, missing or create.
 # $world is gog, chaos or normal, $pollution is on, off or '' (leave it as it is),
-# $research is hard, easy or '' (leave it as it is).
-function Get-Check($root, $world, $pollution, $research, $su, $claim, $load) {
+# $research is hard, easy or '' (leave it as it is), $limits and $offline are as in
+# Get-RanksChanges, or $null to leave the chunk limits as they are.
+function Get-Check($root, $world, $pollution, $research, $limits, $offline) {
     $targets = Get-WorldTargets $world
     if ($pollution) { $targets[$POLLUTION_CFG] = $POLLUTION_CHANGES[$pollution] }
     if ($research) { $targets[$RESEARCH_CFG] = @($targets[$RESEARCH_CFG]) + $RESEARCH_CHANGES[$research] }
-    if ($su) { $targets[$SU_CFG] = $SU_CFG_CHANGES }
+    if ($limits) { $targets[$SU_CFG] = $SU_CFG_CHANGES }
 
     $files = [System.Collections.Generic.List[object]]::new()
     $problems = [System.Collections.Generic.List[string]]::new()
@@ -584,17 +638,17 @@ function Get-Check($root, $world, $pollution, $research, $su, $claim, $load) {
     }
 
     # ServerUtilities ranks.txt (outside the config folder)
-    if ($su) {
+    if ($limits) {
         $path = Resolve-Rel $root $RANKS_FILE
         $rel = $RANKS_FILE.Replace('../', '')
-        $f = [pscustomobject]@{ RelKey = $RANKS_FILE; Rel = $rel; Path = $path; State = 'create'; Items = @(); NewLines = $null; Count = 1; Changes = (Get-RanksChanges $claim $load); AllowAdd = $true }
+        $f = [pscustomobject]@{ RelKey = $RANKS_FILE; Rel = $rel; Path = $path; State = 'create'; Items = @(); NewLines = $null; Count = 1; Changes = (Get-RanksChanges $limits $offline); AllowAdd = $true; Create = (Format-Limits $limits) }
         $files.Add($f)
         if (Test-Path -LiteralPath $path -PathType Leaf) {
             $plan = Get-FilePlan $f
             $f.State = 'found'; $f.Items = $plan.Items; $f.NewLines = $plan.NewLines
             foreach ($it in $plan.Items) { if ($it.Status -eq 'NOCAT') { $problems.Add("$($rel): $($it.Detail)") } }
         } else {
-            $f.NewLines = (Get-RanksTemplate $claim $load) -split "`r?`n"
+            $f.NewLines = (Get-RanksTemplate $limits $offline) -split "`r?`n"
         }
     }
 
@@ -909,7 +963,7 @@ $XAML = @'
             </DockPanel>
           </StackPanel>
         </Border>
-        <TextBlock Style="{StaticResource Head}"><Run Text="World"/><Run Text="  Only affects new chunks" FontSize="12" FontWeight="Normal" Foreground="{DynamicResource Soft}"/></TextBlock>
+        <TextBlock Style="{StaticResource Head}"><Run Text="World"/><Run Text="  For every world in this folder, new chunks only" FontSize="12" FontWeight="Normal" Foreground="{DynamicResource Soft}"/></TextBlock>
         <Border Style="{StaticResource Box}">
           <StackPanel>
             <RadioButton Name="RadGog" GroupName="World" IsChecked="True" AutomationProperties.Name="World: Garden of Grind">
@@ -924,6 +978,10 @@ $XAML = @'
             <RadioButton Name="RadNormal" GroupName="World" AutomationProperties.Name="World: normal GTNH, turn Garden of Grind off">
               <StackPanel><AccessText Text="_Normal GTNH"/><TextBlock Style="{StaticResource Note}" Text="Standard world generation. Turns Garden of Grind off."/></StackPanel>
             </RadioButton>
+            <DockPanel Name="RowWorlds" Margin="0,4,0,4">
+              <TextBlock Style="{StaticResource Icon}" Text="&#xE7BA;" FontSize="16" Foreground="{DynamicResource warn}" Margin="1,1,11,0" VerticalAlignment="Top"/>
+              <TextBlock Name="TxtWorlds" Style="{StaticResource Note}" Foreground="{DynamicResource Ink}"/>
+            </DockPanel>
           </StackPanel>
         </Border>
         <TextBlock Text="Extras" Style="{StaticResource Head}"/>
@@ -944,19 +1002,43 @@ $XAML = @'
               </StackPanel>
             </DockPanel>
             <Border Style="{StaticResource Line}"/>
-            <CheckBox Name="ChkClaims" AutomationProperties.Name="Change chunk limits">
-              <StackPanel><AccessText Text="Change _chunk limits"/><TextBlock Name="TxtLimits" Style="{StaticResource Note}"/></StackPanel>
-            </CheckBox>
-            <StackPanel Name="RowClaims" Margin="28,4,0,4">
-              <StackPanel Orientation="Horizontal">
-                <TextBlock Text="Claim" VerticalAlignment="Center"/>
-                <TextBox Name="TxtClaim" Width="72" Margin="8,0,20,0" MaxLength="6" AutomationProperties.Name="Chunks each player can claim"/>
-                <TextBlock Text="Load" VerticalAlignment="Center"/>
-                <TextBox Name="TxtLoad" Width="72" Margin="8,0,12,0" MaxLength="6" AutomationProperties.Name="Chunks each player can load"/>
-                <TextBlock Text="chunks per player" VerticalAlignment="Center"/>
+            <DockPanel>
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <RadioButton Name="RadSingle" GroupName="Mode" Content="_Single player" IsChecked="True" Margin="12,0,0,0" AutomationProperties.Name="Chunk limits: single player"/>
+                <RadioButton Name="RadServer" GroupName="Mode" Content="Se_rver" Margin="20,0,0,0" AutomationProperties.Name="Chunk limits: server"/>
               </StackPanel>
-              <TextBlock Style="{StaticResource Note}" Margin="0,6,0,0" Text="Limits add up across a team. Thousands of loaded chunks can slow the game down."/>
+              <StackPanel VerticalAlignment="Center">
+                <TextBlock Text="Chunk limits"/>
+                <TextBlock Name="TxtLimits" Style="{StaticResource Note}"/>
+              </StackPanel>
+            </DockPanel>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,2,0,2">
+              <TextBlock Style="{StaticResource Note}" Text="Claimed" Width="88"/>
+              <TextBlock Style="{StaticResource Note}" Text="Kept loaded" Width="80"/>
             </StackPanel>
+            <DockPanel Margin="0,0,0,6">
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBox Name="TxtClaim" Width="80" MaxLength="6" AutomationProperties.Name="Players: chunks claimed"/>
+                <TextBox Name="TxtLoad" Width="80" MaxLength="6" Margin="8,0,0,0" AutomationProperties.Name="Players: chunks kept loaded"/>
+              </StackPanel>
+              <StackPanel VerticalAlignment="Center"><TextBlock Name="TxtWho" Text="Everyone"/><TextBlock Style="{StaticResource Note}" Text="GTNH default: 100 and 50"/></StackPanel>
+            </DockPanel>
+            <DockPanel Name="RowVip" Margin="0,0,0,6">
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBox Name="TxtClaimVip" Width="80" MaxLength="6" AutomationProperties.Name="VIPs: chunks claimed"/>
+                <TextBox Name="TxtLoadVip" Width="80" MaxLength="6" Margin="8,0,0,0" AutomationProperties.Name="VIPs: chunks kept loaded"/>
+              </StackPanel>
+              <StackPanel VerticalAlignment="Center"><TextBlock Text="VIPs"/><TextBlock Style="{StaticResource Note}" Text="GTNH default: 500 and 100"/></StackPanel>
+            </DockPanel>
+            <DockPanel Name="RowAdmin" Margin="0,0,0,6">
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBox Name="TxtClaimAdmin" Width="80" MaxLength="6" AutomationProperties.Name="Admins: chunks claimed"/>
+                <TextBox Name="TxtLoadAdmin" Width="80" MaxLength="6" Margin="8,0,0,0" AutomationProperties.Name="Admins: chunks kept loaded"/>
+              </StackPanel>
+              <StackPanel VerticalAlignment="Center"><TextBlock Text="Admins"/><TextBlock Style="{StaticResource Note}" Text="GTNH default: 1000 and 1000, and they can claim more"/></StackPanel>
+            </DockPanel>
+            <CheckBox Name="ChkOffline" Content="_Keep chunks loaded while players are offline"/>
+            <TextBlock Style="{StaticResource Note}" Margin="0,0,0,4" Text="Limits add up across a team. Thousands of loaded chunks can slow the game down."/>
           </StackPanel>
         </Border>
       </StackPanel>
@@ -1062,7 +1144,7 @@ function Get-Missing($check) {
 }
 
 # The list for "Preview" in plain words: what is missing, what changes, what stays.
-function Format-Preview($check, $claim, $load) {
+function Format-Preview($check) {
     $dot = "  $([char]0x2022)  "
     $arrow = [char]0x2192
     $out = @()
@@ -1074,7 +1156,7 @@ function Format-Preview($check, $claim, $load) {
     if ($check.Todo.Count -gt 0) {
         $out += 'Will change'
         foreach ($f in $check.Todo) {
-            if ($f.State -eq 'create') { $out += "$($dot)New file with the chunk limits: $claim claimed, $load loaded per player" }
+            if ($f.State -eq 'create') { $out += "$($dot)New file with the chunk limits: $($f.Create)" }
             foreach ($it in $f.Items) {
                 if ($it.Status -eq 'CHANGE') { $out += "$dot$(Get-Label $it): $(Format-Value $it.Key $it.Old) $arrow $(Format-Value $it.Key $it.Val)" }
                 if ($it.Status -eq 'ADD') { $out += "$dot$(Get-Label $it): $(Format-Value $it.Key $it.Val)" }
@@ -1091,7 +1173,7 @@ function Format-Preview($check, $claim, $load) {
 }
 
 # The same list with the files, setting names and line numbers.
-function Format-Details($check, $claim, $load) {
+function Format-Details($check) {
     $out = @()
     if ($check.Problems.Count -gt 0) {
         $out += 'Not found, will not be changed:'
@@ -1100,7 +1182,7 @@ function Format-Details($check, $claim, $load) {
     }
     foreach ($f in $check.Todo) {
         $out += $f.Rel
-        if ($f.State -eq 'create') { $out += "  NEW  File with the chunk limits: $claim claimed, $load loaded per player" }
+        if ($f.State -eq 'create') { $out += "  NEW  File with the chunk limits: $($f.Create)" }
         foreach ($it in $f.Items) {
             if ($it.Status -eq 'CHANGE' -or $it.Status -eq 'ADD') { $out += "  $(Format-Label $it)", "       $($it.Key): $($it.Detail)" }
         }
@@ -1114,6 +1196,35 @@ function Format-Details($check, $claim, $load) {
         $out += ''
     }
     return ($out -join "`r`n").TrimEnd()
+}
+
+# The boxes with the chunk limits of each rank: claimed, loaded.
+$BOXES = [ordered]@{ player = @('TxtClaim', 'TxtLoad'); vip = @('TxtClaimVip', 'TxtLoadVip'); admin = @('TxtClaimAdmin', 'TxtLoadAdmin') }
+
+# The chunk limits in the boxes. Limits is $null if they are the ones set already ($now).
+# If there are none yet, an empty box means GTNH's own limit. For single player the one limit goes to every rank: which one you have depends on cheats.
+function Read-Limits($now) {
+    $server = [bool]$ui.RadServer.IsChecked
+    $ranks = if ($now) { @($now.Ranks.Keys) } else { @($GTNH_LIMITS.Keys) }
+    $typed = [ordered]@{}
+    $changed = $bad = $false
+    foreach ($r in $(if ($server) { $ranks } else { 'player' })) {
+        $typed[$r] = @(0, 0)
+        foreach ($i in 0, 1) {
+            $text = $ui[$BOXES[$r][$i]].Text.Trim()
+            if ($text -ne $(if ($now) { $now.Ranks[$r][$i] } else { '' })) { $changed = $true }
+            $typed[$r][$i] = if (-not $now -and $text -eq '') { $GTNH_LIMITS[$r][$i] } else { ConvertTo-Chunks $text }
+            if ($null -eq $typed[$r][$i]) { $bad = $true }
+        }
+    }
+    $offline = ''
+    if ($server) {
+        $want = if ($ui.ChkOffline.IsChecked) { 'true' } else { 'false' }
+        if ($want -ne $(if ($now) { $now.Offline } else { 'true' })) { $offline = $want; $changed = $true }
+    }
+    if (-not $changed) { return [pscustomobject]@{ Limits = $null; Offline = ''; Bad = $false } }
+    if (-not $server) { foreach ($r in $ranks) { $typed[$r] = $typed['player'] } }
+    return [pscustomobject]@{ Limits = $typed; Offline = $offline; Bad = $bad }
 }
 
 # Check the chosen folder and options again, and show the result.
@@ -1132,29 +1243,38 @@ function Update-Window {
     $ui.BtnUndo.IsEnabled = $canUndo
     Show-Part $ui.BtnUndo $canUndo
     if (-not $folder) {
-        Set-Status 'warn' 'Choose your GTNH folder' 'Click Browse and pick your instance folder (the one with .minecraft in it).'
+        Set-Status 'warn' 'Choose your GTNH folder' 'Click Browse and pick your instance folder (the one with .minecraft in it) or your server folder.'
         return
     }
     if (-not $root) {
-        Set-Status 'bad' 'No GTNH configs found in this folder' 'Pick your instance, .minecraft or config folder. If this is the right one, start the game once, close it and try again.'
+        Set-Status 'bad' 'No GTNH configs found in this folder' 'Pick your instance, server, .minecraft or config folder. If this is the right one, start the game once, close it and try again.'
         return
     }
 
     try {
-        $limits = Get-Limits $root
+        $now = Get-Limits $root
+        $isServer = Test-Server $root
         # For a newly chosen folder, start with the settings it has now.
         if ($ui.OptionsFor -ne $root) {
-            $ui.ChkChaos.IsChecked = Test-Chaos $root
-            $now = Get-Current $root $RESEARCH_CFG $RESEARCH_CHANGES
-            $ui.RadHard.IsChecked = $now -eq 'hard'
-            $ui.RadEasy.IsChecked = $now -eq 'easy'
-            $now = Get-Current $root $POLLUTION_CFG $POLLUTION_CHANGES
-            $ui.ChkPollution.IsChecked = if ($now) { $now -eq 'on' } else { $null }   # a dash: unknown, leave it as it is
-            $ui.Loading = $true   # these are not typed by the user
-            $ui.TxtClaim.Text = if ($limits) { $limits.Claim } else { "$DEFAULT_CHUNKS" }
-            $ui.TxtLoad.Text = if ($limits) { $limits.Load } else { "$DEFAULT_CHUNKS" }
-            $ui.Loading = $false
+            $ui.RadServer.IsChecked = $isServer
+            $ui.RadSingle.IsChecked = -not $isServer
             $ui.OptionsFor = $root
+            $ui.Reload = $true
+        }
+        if ($ui.Reload) {
+            $ui.ChkChaos.IsChecked = Test-Chaos $root
+            $set = Get-Current $root $RESEARCH_CFG $RESEARCH_CHANGES
+            $ui.RadHard.IsChecked = $set -eq 'hard'
+            $ui.RadEasy.IsChecked = $set -eq 'easy'
+            $set = Get-Current $root $POLLUTION_CFG $POLLUTION_CHANGES
+            $ui.ChkPollution.IsChecked = if ($set) { $set -eq 'on' } else { $null }   # a dash: unknown, leave it as it is
+            $ui.Loading = $true   # these are not typed by the user
+            foreach ($r in $BOXES.Keys) {
+                foreach ($i in 0, 1) { $ui[$BOXES[$r][$i]].Text = if ($now -and $now.Ranks.Contains($r)) { $now.Ranks[$r][$i] } else { '' } }
+            }
+            $ui.Loading = $false
+            $ui.ChkOffline.IsChecked = -not $now -or $now.Offline -eq 'true'
+            $ui.Reload = $false
         }
     } catch {
         $ui.Loading = $false
@@ -1164,20 +1284,28 @@ function Update-Window {
     $research = if ($ui.RadEasy.IsChecked) { 'easy' } elseif ($ui.RadHard.IsChecked) { 'hard' } else { '' }
     $pollution = if ($null -eq $ui.ChkPollution.IsChecked) { '' } elseif ($ui.ChkPollution.IsChecked) { 'on' } else { 'off' }
     $world = if ($ui.RadNormal.IsChecked) { 'normal' } elseif ($ui.ChkChaos.IsChecked) { 'chaos' } else { 'gog' }
-    $su = [bool]$ui.ChkClaims.IsChecked
+    $server = [bool]$ui.RadServer.IsChecked
     Show-Part $ui.RowChaos ($world -ne 'normal')
-    Show-Part $ui.RowClaims $su
+    foreach ($r in 'Vip', 'Admin') { Show-Part $ui["Row$r"] ($server -and (-not $now -or $now.Ranks.Contains($r.ToLower()))) }
+    Show-Part $ui.ChkOffline $server
+    $ui.TxtWho.Text = if ($server) { 'Players' } else { 'Everyone' }
+    $ui.TxtWorlds.Text = try { Get-WorldWarning $root $world } catch { '' }
+    Show-Part $ui.RowWorlds ($ui.TxtWorlds.Text -ne '')
     $ui.TxtPollution.Text = switch ($pollution) { 'on' { 'On, as in normal GTNH' } 'off' { 'Off' } default { 'Setting not found, stays as it is' } }
     $ui.TxtResearch.Text = switch ($research) { 'easy' { 'Buy it with research points' } 'hard' { 'Solve it at the research table (GTNH default)' } default { 'Choose hard or easy, or leave it as it is' } }
-    $ui.TxtLimits.Text = if ($limits) { "Now $($limits.Claim) claimed and $($limits.Load) loaded per player" } else { 'Not set up yet' }
+    $mixed = $now -and @($now.Ranks.Keys | ForEach-Object { $now.Ranks[$_] -join ' ' } | Select-Object -Unique).Count -gt 1
+    $ui.TxtLimits.Text = if (-not $now) { 'Not set up yet. Boxes left empty get the GTNH default.' }
+        elseif ($server -and -not $isServer) { "No server in this folder. A server uses its own limits." }
+        elseif ($server) { 'One for each rank on this server' }
+        elseif ($mixed) { 'VIPs and admins differ now. New limits count for all.' }
+        else { 'One for everyone, also on LAN' }
 
-    $claim = ConvertTo-Chunks $ui.TxtClaim.Text
-    $load = ConvertTo-Chunks $ui.TxtLoad.Text
-    if ($su -and ($null -eq $claim -or $null -eq $load)) {
+    $typed = Read-Limits $now
+    if ($typed.Bad) {
         Set-Status 'bad' 'Check the chunk limits' "Enter whole numbers from 0 to $MAX_CHUNKS."
         return
     }
-    try { $check = Get-Check $root $world $pollution $research $su $claim $load } catch {
+    try { $check = Get-Check $root $world $pollution $research $typed.Limits $typed.Offline } catch {
         Set-Status 'bad' "Couldn't read the configs" $_.Exception.GetBaseException().Message
         return
     }
@@ -1187,8 +1315,8 @@ function Update-Window {
     $what = "$(Format-Count $changes 'change') in $(Format-Count $check.Todo.Count 'file')"
     $ui.Preview = [pscustomobject]@{
         Title = if ($changes -gt 0) { $what } else { 'Nothing will be changed' }
-        Text  = Format-Preview $check $claim $load
-        Details = Format-Details $check $claim $load
+        Text  = Format-Preview $check
+        Details = Format-Details $check
     }
     if ($check.Problems.Count -gt 0) {
         $missing = "$(Format-Count $check.Problems.Count 'item') not found"
@@ -1197,10 +1325,11 @@ function Update-Window {
         else { Set-Status 'warn' "Nothing to change, but $missing" $why }
     } elseif ($changes -gt 0) {
         # One line each, so the buttons below stay where they are.
-        $hint = switch ($world) {
-            'normal' { 'Close Minecraft first. Chunks that already exist stay as they are.' }
-            'chaos' { 'Close Minecraft first. Parts of the End you already visited stay empty.' }
-            default { 'Close Minecraft first. Every changed file is backed up.' }
+        $hint = if ($isServer) { 'Stop the server first. ' } else { 'Close Minecraft first. ' }
+        $hint += switch ($world) {
+            'normal' { 'Chunks that already exist stay as they are.' }
+            'chaos' { 'Parts of the End you already visited stay empty.' }
+            default { 'Every changed file is backed up.' }
         }
         Set-Status 'ready' "Ready: $what" $hint
     } else {
@@ -1267,6 +1396,7 @@ function Invoke-ApplyClick {
         }
         $done++
     }
+    $ui.Reload = $true
     $after = Update-Window
     if ($after -and $after.Todo.Count -eq 0) {
         $hint = 'Backups were saved next to them. You can close this window and start the game.'
@@ -1292,12 +1422,12 @@ function Invoke-UndoClick {
     if ((Show-Box $q 'YesNo' 'Question') -ne 'Yes') { return }
     try { $lost = Invoke-Undo $undo } catch {
         $msg = "Could not put back every file:`n$($_.Exception.GetBaseException().Message)`n`nClose Minecraft and any program using the file, then click Undo last run again."
-        $ui.OptionsFor = $null
+        $ui.Reload = $true
         [void](Update-Window)
         [void](Show-Box $msg 'OK' 'Error')
         return
     }
-    $ui.OptionsFor = $null   # show the settings that were put back
+    $ui.Reload = $true   # show the settings that were put back
     [void](Update-Window)
     if ($lost.Count -gt 0) {
         [void](Show-Box "These files could not be put back, because their backup is gone:`n`n$($lost -join "`n")" 'OK' 'Warning')
@@ -1309,7 +1439,7 @@ function Invoke-UndoClick {
 function Invoke-BrowseClick {
     Add-Type -AssemblyName System.Windows.Forms
     $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-    $dlg.Description = 'Pick your GTNH instance folder (the one with .minecraft in it).'
+    $dlg.Description = 'Pick your GTNH instance folder (the one with .minecraft in it) or your server folder.'
     $dlg.ShowNewFolderButton = $false
     $now = $ui.TxtFolder.Text.Trim().Trim('"')
     if ($now -and (Test-Path -LiteralPath $now -PathType Container)) { $dlg.SelectedPath = $now }
@@ -1335,9 +1465,11 @@ function New-PatcherWindow {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
     $win = New-Window $XAML
     $win.MaxHeight = [Windows.SystemParameters]::WorkArea.Height   # on a small screen the options scroll
-    $u = @{ Win = $win; Root = $null; OptionsFor = $null; Preview = $null; EditFolder = $false; Loading = $false; Timer = [Windows.Threading.DispatcherTimer]::new() }
+    $u = @{ Win = $win; Root = $null; OptionsFor = $null; Reload = $false; Preview = $null; EditFolder = $false; Loading = $false; Timer = [Windows.Threading.DispatcherTimer]::new() }
     foreach ($n in 'BtnEdit', 'TxtName', 'TxtPath', 'RowFolder', 'BtnFolder', 'TxtFolder', 'RadGog', 'RadNormal', 'RowChaos', 'ChkChaos',
-                   'ChkPollution', 'TxtPollution', 'RadHard', 'RadEasy', 'TxtResearch', 'ChkClaims', 'TxtLimits', 'RowClaims', 'TxtClaim', 'TxtLoad',
+                   'ChkPollution', 'TxtPollution', 'RadHard', 'RadEasy', 'TxtResearch', 'RowWorlds', 'TxtWorlds',
+                   'RadSingle', 'RadServer', 'TxtLimits', 'TxtWho', 'TxtClaim', 'TxtLoad', 'RowVip', 'TxtClaimVip', 'TxtLoadVip',
+                   'RowAdmin', 'TxtClaimAdmin', 'TxtLoadAdmin', 'ChkOffline',
                    'IcoStatus', 'TxtStatus', 'TxtHint', 'BtnUndo', 'BtnPreview', 'BtnApply') { $u[$n] = $win.FindName($n) }
     $start = if ($env:GOG_ARG) { $env:GOG_ARG } else { Find-ConfigDir }
     $u.TxtFolder.Text = "$start"
@@ -1345,10 +1477,10 @@ function New-PatcherWindow {
     # Typing waits a moment before checking; everything else checks right away.
     $u.Timer.Interval = [TimeSpan]::FromMilliseconds(400)
     $u.Timer.Add_Tick({ Invoke-Safely { Update-Window } })
-    foreach ($n in 'TxtFolder', 'TxtClaim', 'TxtLoad') {
+    foreach ($n in @('TxtFolder') + @($BOXES.Values | ForEach-Object { $_ })) {
         $u[$n].Add_TextChanged({ if ($ui.Loading) { return }; $ui.BtnApply.IsEnabled = $ui.BtnPreview.IsEnabled = $ui.BtnUndo.IsEnabled = $false; $ui.Timer.Stop(); $ui.Timer.Start() })
     }
-    foreach ($n in 'ChkPollution', 'ChkClaims', 'ChkChaos', 'RadGog', 'RadNormal', 'RadHard', 'RadEasy') { $u[$n].Add_Click({ Invoke-Safely { Update-Window } }) }
+    foreach ($n in 'ChkPollution', 'ChkChaos', 'RadGog', 'RadNormal', 'RadHard', 'RadEasy', 'RadSingle', 'RadServer', 'ChkOffline') { $u[$n].Add_Click({ Invoke-Safely { Update-Window } }) }
     # A longer message makes the window taller: move it up if it no longer fits.
     $win.Add_SizeChanged({
         $area = [Windows.SystemParameters]::WorkArea
@@ -1407,27 +1539,44 @@ else {
         Write-Host "  $CHAOS_NOTE" -ForegroundColor Yellow
     }
 }
+$warning = Get-WorldWarning $root $world
+if ($warning) { Write-Host "  NOTE: $warning" -ForegroundColor Yellow }
 $pollution = @{ y = 'off'; n = '' }[(Ask 'Turn OFF GregTech pollution? [y/n]' @('y', 'n'))]
 Write-Host 'Thaumcraft research: h = hard (GTNH default), e = easy (buy it with research points), k = keep as it is'
 $research = @{ h = 'hard'; e = 'easy'; k = '' }[(Ask 'Thaumcraft research? [h/e/k]' @('h', 'e', 'k'))]
 $su = (Ask 'Also set up ServerUtilities chunk claiming and chunk loading? [y/n]' @('y', 'n')) -eq 'y'
-$claim = $load = $DEFAULT_CHUNKS
+$limits = $null
+$offline = ''
 if ($su) {
-    $claim = Ask-Number '  How many chunks can each player CLAIM?' $DEFAULT_CHUNKS
-    $load  = Ask-Number '  How many chunks can each player CHUNK LOAD?' $DEFAULT_CHUNKS
+    $now = Get-Limits $root
+    $limits = [ordered]@{}
+    foreach ($r in $(if ($now) { @($now.Ranks.Keys) } else { @($GTNH_LIMITS.Keys) })) { $limits[$r] = $GTNH_LIMITS[$r] }
+    if ((Ask '  Limits for: s = single player or LAN (one for everyone), v = a server (one for each rank) [s/v]' @('s', 'v')) -eq 'v') {
+        foreach ($r in @($limits.Keys)) {
+            $start = foreach ($i in 0, 1) { $n = if ($now) { ConvertTo-Chunks $now.Ranks[$r][$i] }; if ($null -ne $n) { $n } else { $GTNH_LIMITS[$r][$i] } }
+            $claim = Ask-Number "  Rank $($r): how many chunks can each one CLAIM?" $start[0]
+            $load = Ask-Number "  Rank $($r): how many chunks can each one CHUNK LOAD?" $start[1]
+            $limits[$r] = @($claim, $load)
+        }
+        $offline = @{ y = 'true'; n = 'false' }[(Ask '  Keep chunks loaded while players are offline? [y/n]' @('y', 'n'))]
+    } else {
+        $claim = Ask-Number '  How many chunks can each player CLAIM?' $DEFAULT_CHUNKS
+        $load  = Ask-Number '  How many chunks can each player CHUNK LOAD?' $DEFAULT_CHUNKS
+        foreach ($r in @($limits.Keys)) { $limits[$r] = @($claim, $load) }
+    }
 }
 Write-Host ''
 
 # 1) Check everything first. Nothing is changed in this step.
 Write-Host "=== Checking files (nothing is changed yet) ===`n"
-$check = Get-Check $root $world $pollution $research $su $claim $load
+$check = Get-Check $root $world $pollution $research $limits $offline
 foreach ($f in $check.Files) {
     if ($f.State -eq 'missing') {
         Write-Host "[MISSING FILE] $($f.Rel)" -ForegroundColor Red
         Write-Host "  !!      file not found - launch the instance once to generate it" -ForegroundColor Red
     } elseif ($f.State -eq 'create') {
         Write-Host "[MISSING FILE] $($f.Rel)" -ForegroundColor Yellow
-        Write-Host "  CREATE  will be created with $claim claimed / $load loaded chunks per player" -ForegroundColor Cyan
+        Write-Host "  CREATE  will be created with these chunk limits: $($f.Create)" -ForegroundColor Cyan
     } else {
         Write-Host "[found] $($f.Rel)"
         Show-Items $f.Items
