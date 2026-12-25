@@ -150,6 +150,52 @@ serverutilities.homes.cross_dim: false
 """
 
 
+# What each setting does, in plain words. Shown before anything is changed.
+LABELS = {
+    "B:generateEndAsteroids": "Ore asteroids in the End",
+    "B:disableChunkTerrainGeneration": "Terrain (ground, caves, water)",
+    "B:disableWorldTypeChunkPopulation": "Things placed with the terrain (trees, villages, structures)",
+    "B:disableModdedChunkPopulation": "Everything else mods add (ores, structures, clouds)",
+    'B:"Generate Ender Comets"': "Ender Comets in the End",
+    'B:"Generate Ash Clouds"': "Ash clouds in the Nether",
+    'B:"Generate Dark Clouds"': "Dark clouds in the End",
+    'B:"Generate Overworld Clouds"': "White clouds in the Overworld",
+    'B:"Generate Sulfur Clouds"': "Sulfur clouds in the Nether",
+    'B:"Generate Thornvines"': "Thornvines in the Nether",
+    "B:generate_aura_nodes": "Thaumcraft aura nodes",
+    "B:generate_structures": "Thaumcraft structures",
+    "B:slimeIslGenDim0": "Slime islands in the Overworld",
+    "B:GenerateCovens": "Witchery covens",
+    "B:GenerateHobgoblinHuts": "Witchery hobgoblin huts",
+    "B:GenerateShacks": "Witchery shacks",
+    "B:GenerateWickerMen": "Witchery wicker men",
+    "B:GenerateWitchHuts": "Witchery witch huts",
+    "B:GenerateApothecaries": "Witchery apothecaries (needed for the clay trade)",
+    'B:"Activate Pollution"': "GregTech pollution",
+    "I:research_difficulty": "Thaumcraft research",
+    "B:enabled": "ServerUtilities ranks (needed for the chunk limits)",
+    "B:chunk_claiming": "Chunk claiming",
+    "B:chunk_loading": "Chunk loading",
+    "serverutilities.claims.max_chunks": "Chunks each player can claim",
+    "serverutilities.chunkloader.max_chunks": "Chunks each player can keep loaded",
+    "serverutilities.chunkloader.load_offline": "Chunks stay loaded while the player is offline",
+}
+
+
+def label(cat, key, val):
+    """For example "OFF  Ender Comets in the End" or "SET  Thaumcraft research: hard"."""
+    text = LABELS.get(key, key)
+    if key.startswith("serverutilities."):
+        text += f" (rank {cat})"
+    if val in ("true", "false"):
+        # "disable..." settings work the other way round: true turns the thing off.
+        on = (val == "true") != key.startswith("B:disable")
+        return f"{'ON ' if on else 'OFF'}  {text}"
+    if key == "I:research_difficulty":
+        val = "hard" if val == "1" else "easy"
+    return f"SET  {text}: {val}"
+
+
 def ask_number(prompt, default):
     while True:
         try:
@@ -425,6 +471,13 @@ def print_changed():
         print("  No files were changed.")
 
 
+def print_items(items):
+    for status, cat, key, val, detail in items:
+        print(f"{TAGS[status]}{label(cat, key, val)}")
+        if status != "OK":
+            print(f"               {key}: {detail}")
+
+
 def print_problems(problems):
     print("!" * 70)
     print(f"  ERROR: {len(problems)} thing(s) were NOT found and were NOT changed:")
@@ -492,10 +545,8 @@ def main():
         new_lines, items = plan(path, changes, allow_add=rel in ALLOW_ADD)
         found_any += 1
         print(f"[found] {rel}")
-        for status, cat, key, val, detail in items:
-            print(f"{TAGS[status]}[{cat}] {key}: {detail}")
-            if status == "NOCAT":
-                problems.append(f"{rel}: {key} - {detail}")
+        print_items(items)
+        problems += [f"{rel}: {LABELS.get(key, key)} ({key}) - {detail}" for status, _, key, _, detail in items if status == "NOCAT"]
         print()
         if any(s in ("CHANGE", "ADD") for s, *_ in items):
             todo.append((rel, path, new_lines, items))
@@ -509,10 +560,8 @@ def main():
         new_lines, items = plan_ranks(path, ranks_changes(claim, load))
         found_any += 1
         print(f"[found] {rel}")
-        for status, cat, key, val, detail in items:
-            print(f"{TAGS[status]}[{cat}] {key}: {detail}")
-            if status == "NOCAT":
-                problems.append(f"{rel}: {detail}")
+        print_items(items)
+        problems += [f"{rel}: {detail}" for status, *_, detail in items if status == "NOCAT"]
         if any(s in ("CHANGE", "ADD") for s, *_ in items):
             todo.append((rel, path, new_lines, items))
     else:
@@ -549,7 +598,11 @@ def main():
         return
 
     # 2) Ask before changing each file.
+    count = sum(1 for *_, items in todo for s, *_ in items if s in ("CHANGE", "ADD"))
     print("=== Apply changes ===")
+    print(f"Everything that will change is listed above: {count} change{'' if count == 1 else 's'} "
+          f"in {len(todo)} file{'' if len(todo) == 1 else 's'}.")
+    print("Nothing has been changed yet.")
     print("For each file: y = change it, n = skip it, a = change all remaining, q = quit\n")
     apply_all = False
     for rel, path, new_lines, items in todo:

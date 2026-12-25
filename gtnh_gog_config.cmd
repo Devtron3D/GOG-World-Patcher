@@ -177,6 +177,50 @@ serverutilities.homes.cross_dim: false
 "@
 }
 
+# What each setting does, in plain words. Shown before anything is changed.
+$LABELS = @{
+    'B:generateEndAsteroids' = 'Ore asteroids in the End'
+    'B:disableChunkTerrainGeneration' = 'Terrain (ground, caves, water)'
+    'B:disableWorldTypeChunkPopulation' = 'Things placed with the terrain (trees, villages, structures)'
+    'B:disableModdedChunkPopulation' = 'Everything else mods add (ores, structures, clouds)'
+    'B:"Generate Ender Comets"' = 'Ender Comets in the End'
+    'B:"Generate Ash Clouds"' = 'Ash clouds in the Nether'
+    'B:"Generate Dark Clouds"' = 'Dark clouds in the End'
+    'B:"Generate Overworld Clouds"' = 'White clouds in the Overworld'
+    'B:"Generate Sulfur Clouds"' = 'Sulfur clouds in the Nether'
+    'B:"Generate Thornvines"' = 'Thornvines in the Nether'
+    'B:generate_aura_nodes' = 'Thaumcraft aura nodes'
+    'B:generate_structures' = 'Thaumcraft structures'
+    'B:slimeIslGenDim0' = 'Slime islands in the Overworld'
+    'B:GenerateCovens' = 'Witchery covens'
+    'B:GenerateHobgoblinHuts' = 'Witchery hobgoblin huts'
+    'B:GenerateShacks' = 'Witchery shacks'
+    'B:GenerateWickerMen' = 'Witchery wicker men'
+    'B:GenerateWitchHuts' = 'Witchery witch huts'
+    'B:GenerateApothecaries' = 'Witchery apothecaries (needed for the clay trade)'
+    'B:"Activate Pollution"' = 'GregTech pollution'
+    'I:research_difficulty' = 'Thaumcraft research'
+    'B:enabled' = 'ServerUtilities ranks (needed for the chunk limits)'
+    'B:chunk_claiming' = 'Chunk claiming'
+    'B:chunk_loading' = 'Chunk loading'
+    'serverutilities.claims.max_chunks' = 'Chunks each player can claim'
+    'serverutilities.chunkloader.max_chunks' = 'Chunks each player can keep loaded'
+    'serverutilities.chunkloader.load_offline' = 'Chunks stay loaded while the player is offline'
+}
+
+# For example "OFF  Ender Comets in the End" or "SET  Thaumcraft research: hard".
+function Format-Label($it) {
+    $label = if ($LABELS.ContainsKey($it.Key)) { $LABELS[$it.Key] } else { $it.Key }
+    if ($it.Key -like 'serverutilities.*') { $label += " (rank $($it.Cat))" }
+    if ($it.Val -eq 'true' -or $it.Val -eq 'false') {
+        # "disable..." settings work the other way round: true turns the thing off.
+        $on = ($it.Val -eq 'true') -ne ($it.Key -like 'B:disable*')
+        if ($on) { return "ON   $label" } else { return "OFF  $label" }
+    }
+    $val = if ($it.Key -eq 'I:research_difficulty') { if ($it.Val -eq '1') { 'hard' } else { 'easy' } } else { $it.Val }
+    return "SET  $($label): $val"
+}
+
 $OPEN_RE  = '^\s*(?:"([^"]+)"|([^\s{]+))\s*\{\s*$'
 $CLOSE_RE = '^\s*\}\s*$'
 
@@ -455,7 +499,7 @@ function Get-Check($root, $world, $pollution, $research, $su, $claim, $load) {
         }
         $plan = Get-Plan $path $targets[$relKey] ($ALLOW_ADD -contains $rel)
         $f.State = 'found'; $f.Items = $plan.Items; $f.NewLines = $plan.NewLines
-        foreach ($it in $plan.Items) { if ($it.Status -eq 'NOCAT') { $problems.Add("$($rel): $($it.Key) - $($it.Detail)") } }
+        foreach ($it in $plan.Items) { if ($it.Status -eq 'NOCAT') { $problems.Add("$($rel): $($LABELS[$it.Key]) ($($it.Key)) - $($it.Detail)") } }
     }
 
     # ServerUtilities ranks.txt (outside the config folder)
@@ -618,7 +662,8 @@ $TAGS = @{ OK = '  OK      '; CHANGE = '  CHANGE  '; ADD = '  ADD     '; NOCAT =
 function Show-Items($items) {
     foreach ($it in $items) {
         $color = switch ($it.Status) { 'OK' { 'Green' } 'CHANGE' { 'Yellow' } 'ADD' { 'Cyan' } default { 'Red' } }
-        Write-Host "$($TAGS[$it.Status])[$($it.Cat)] $($it.Key): $($it.Detail)" -ForegroundColor $color
+        Write-Host "$($TAGS[$it.Status])$(Format-Label $it)" -ForegroundColor $color
+        if ($it.Status -ne 'OK') { Write-Host "               $($it.Key): $($it.Detail)" -ForegroundColor DarkGray }
     }
 }
 
@@ -684,15 +729,29 @@ $XAML = @'
     </StackPanel>
     <TextBlock Text="Hard: solve it at the research table (GTNH default). Easy: buy it with research points."
                FontSize="12" Foreground="#555555" TextWrapping="Wrap" Margin="0,4,0,0"/>
-    <Expander Name="ExpDetails" Header="Show every change" Margin="0,14,0,0">
-      <TextBox Name="TxtDetails" IsReadOnly="True" Height="170" Margin="0,8,0,0" Padding="6" FontFamily="Consolas" FontSize="12"
-               VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" AutomationProperties.Name="Every change"/>
-    </Expander>
-    <DockPanel Margin="0,18,0,0" LastChildFill="False">
+    <DockPanel Margin="0,20,0,0" LastChildFill="False">
       <Button Name="BtnUndo" DockPanel.Dock="Left" Content="_Undo last run" Padding="14,7"/>
       <Button Name="BtnApply" DockPanel.Dock="Right" Content="_Apply" Padding="34,7" FontWeight="Bold"/>
+      <Button Name="BtnPreview" DockPanel.Dock="Right" Content="_Show what will change" Padding="14,7" Margin="0,0,10,0"/>
     </DockPanel>
   </StackPanel>
+</Window>
+'@
+
+# The list opened by "Show what will change".
+$PREVIEW_XAML = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        Title="What will change - GoG World Patcher" Width="640" Height="560" MinWidth="420" MinHeight="300"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" FontFamily="Segoe UI" FontSize="14" Background="White"
+        UseLayoutRounding="True">
+  <DockPanel Margin="20">
+    <TextBlock Name="TxtTitle" DockPanel.Dock="Top" FontSize="16" FontWeight="Bold" TextWrapping="Wrap"/>
+    <TextBlock Name="TxtNote" DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,4,0,12"/>
+    <Button Name="BtnClose" DockPanel.Dock="Bottom" Content="_Close" IsDefault="True" IsCancel="True"
+            HorizontalAlignment="Right" Padding="28,7" Margin="0,14,0,0"/>
+    <TextBox Name="TxtList" IsReadOnly="True" Padding="8" FontFamily="Consolas" FontSize="13" TextWrapping="Wrap"
+             VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Everything that will change"/>
+  </DockPanel>
 </Window>
 '@
 
@@ -708,25 +767,40 @@ function Set-Status($kind, $title, $hint) {
     $ui.TxtHint.Text = $hint
 }
 
-function Show-Box($text, $buttons, $icon) {
+function Show-Box($text, $buttons, $icon, $default = 'None') {
     # Let the window finish drawing first, so it isn't out of date behind the message.
     $ui.Win.Dispatcher.Invoke([Action]{ }, [Windows.Threading.DispatcherPriority]::Loaded)
-    return [Windows.MessageBox]::Show($ui.Win, $text, 'GoG World Patcher', [Windows.MessageBoxButton]$buttons, [Windows.MessageBoxImage]$icon)
+    return [Windows.MessageBox]::Show($ui.Win, $text, 'GoG World Patcher', [Windows.MessageBoxButton]$buttons, [Windows.MessageBoxImage]$icon, [Windows.MessageBoxResult]$default)
 }
 
-function Format-Details($check, $claim, $load) {
+# Everything that could not be found, by name: whole files first, then single settings.
+function Get-Missing($check) {
+    foreach ($f in $check.Files) { if ($f.State -eq 'missing') { "$($f.Rel) (the whole file)" } }
+    foreach ($f in $check.Files) {
+        foreach ($it in $f.Items) { if ($it.Status -eq 'NOCAT') { "$((Format-Label $it).Substring(5)) - in $($f.Rel)" } }
+    }
+}
+
+# The list for "Show what will change": changes first, then what stays as it is.
+function Format-Preview($check, $claim, $load) {
     $out = @()
     if ($check.Problems.Count -gt 0) {
         $out += 'NOT FOUND, will not be changed:'
         foreach ($p in $check.Problems) { $out += "  - $p" }
         $out += ''
     }
-    foreach ($f in $check.Files) {
+    foreach ($f in $check.Todo) {
         $out += $f.Rel
-        if ($f.State -eq 'missing') { $out += '  !!      file not found - launch the instance once to generate it' }
-        elseif ($f.State -eq 'create') { $out += "  CREATE  new file with $claim claimed / $load loaded chunks per player" }
-        else { foreach ($it in $f.Items) { $out += "$($TAGS[$it.Status])$($it.Key): $($it.Detail)" } }
+        if ($f.State -eq 'create') { $out += "  NEW  File with the chunk limits: $claim claimed, $load loaded per player" }
+        foreach ($it in $f.Items) {
+            if ($it.Status -eq 'CHANGE' -or $it.Status -eq 'ADD') { $out += "  $(Format-Label $it)", "       $($it.Key): $($it.Detail)" }
+        }
         $out += ''
+    }
+    $same = @($check.Files | ForEach-Object { $_.Items } | Where-Object { $_.Status -eq 'OK' })
+    if ($same.Count -gt 0) {
+        $out += 'Already set, stays as it is:'
+        foreach ($it in $same) { $out += "  $(Format-Label $it)" }
     }
     return ($out -join "`r`n").TrimEnd()
 }
@@ -736,8 +810,8 @@ function Format-Details($check, $claim, $load) {
 function Update-Window {
     $ui.Timer.Stop()
     $ui.BtnApply.IsEnabled = $false
+    $ui.BtnPreview.IsEnabled = $false
     $ui.BtnUndo.IsEnabled = $false
-    $ui.TxtDetails.Text = ''
     $ui.Root = $null
     $su = [bool]$ui.ChkClaims.IsChecked
     $ui.RowClaims.IsEnabled = $su
@@ -779,14 +853,18 @@ function Update-Window {
         Set-Status 'bad' "Couldn't read the configs" $_.Exception.GetBaseException().Message
         return
     }
-    $ui.TxtDetails.Text = Format-Details $check $claim $load
+    $ui.BtnPreview.IsEnabled = $true
     $changes = 0
     foreach ($t in $check.Todo) { $changes += $t.Count }
     $what = "$(Format-Count $changes 'change') in $(Format-Count $check.Todo.Count 'file')"
+    $ui.Preview = [pscustomobject]@{
+        Title = if ($changes -gt 0) { $what } else { 'Nothing will be changed' }
+        Text  = Format-Preview $check $claim $load
+    }
     if ($check.Problems.Count -gt 0) {
         $missing = "$(Format-Count $check.Problems.Count 'item') not found"
-        $why = 'Open the list below to see what is missing. Starting the game once and closing it often fixes this.'
-        if ($changes -gt 0) { Set-Status 'warn' "$what ready, but $missing" "$why Apply changes only what was found." }
+        $why = 'Click Show what will change to see what is missing. Starting the game once and closing it often fixes this.'
+        if ($changes -gt 0) { Set-Status 'warn' "$what ready, but $missing" "$why Apply asks you first, then changes only what was found." }
         else { Set-Status 'warn' "Nothing to change, but $missing" $why }
     } elseif ($changes -gt 0) {
         $hint = 'Close Minecraft before you apply. Every changed file is backed up first.'
@@ -800,12 +878,34 @@ function Update-Window {
     return $check
 }
 
+function New-PreviewWindow($preview) {
+    $win = [Windows.Markup.XamlReader]::Parse($PREVIEW_XAML)
+    $win.FindName('TxtTitle').Text = $preview.Title
+    $win.FindName('TxtNote').Text = 'This is only a list. Nothing is changed until you click Apply in the main window.'
+    $win.FindName('TxtList').Text = $preview.Text
+    return $win
+}
+
+function Invoke-PreviewClick {
+    $check = Update-Window   # check again, in case a file changed in the meantime
+    if ($null -eq $check) { return }
+    $win = New-PreviewWindow $ui.Preview
+    $win.Owner = $ui.Win
+    [void]$win.ShowDialog()
+}
+
 function Invoke-ApplyClick {
     $check = Update-Window   # check again, in case a file changed in the meantime
     if ($null -eq $check -or $check.Todo.Count -eq 0) { return }
     if ($check.Problems.Count -gt 0) {
-        $q = "$(Format-Count $check.Problems.Count 'item') could not be found and will be skipped.`n`nChange the rest anyway?"
-        if ((Show-Box $q 'YesNo' 'Warning') -ne 'Yes') { return }
+        $missing = @(Get-Missing $check)
+        $q = "Could not be found:`n`n" + (($missing | Select-Object -First 12 | ForEach-Object { "  - $_" }) -join "`n")
+        if ($missing.Count -gt 12) { $q += "`n  ... and $($missing.Count - 12) more, see Show what will change" }
+        $q += "`n`nNothing has been changed yet.`n`nOK: skip these and change the rest.`nCancel: change nothing."
+        if ((Show-Box $q 'OKCancel' 'Warning' 'Cancel') -ne 'OK') {
+            Set-Status 'warn' 'Cancelled: nothing was changed' 'Starting the game once and closing it often brings missing files and settings back.'
+            return
+        }
     }
     $run = New-Run $ui.Root
     $done = 0
@@ -820,8 +920,10 @@ function Invoke-ApplyClick {
         $done++
     }
     $after = Update-Window
-    if ($after -and $after.Problems.Count -eq 0 -and $after.Todo.Count -eq 0) {
-        Set-Status 'good' "Done: $(Format-Count $done 'file') changed" 'Backups were saved next to them. You can close this window and start the game.'
+    if ($after -and $after.Todo.Count -eq 0) {
+        $hint = 'Backups were saved next to them. You can close this window and start the game.'
+        if ($after.Problems.Count -eq 0) { Set-Status 'good' "Done: $(Format-Count $done 'file') changed" $hint }
+        else { Set-Status 'warn' "Done: $(Format-Count $done 'file') changed, $(Format-Count $after.Problems.Count 'item') not found and skipped" $hint }
     }
 }
 
@@ -874,9 +976,9 @@ function Invoke-Safely($action) {
 function New-PatcherWindow {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
     $win = [Windows.Markup.XamlReader]::Parse($XAML)
-    $u = @{ Win = $win; Root = $null; OptionsFor = $null; Timer = [Windows.Threading.DispatcherTimer]::new() }
+    $u = @{ Win = $win; Root = $null; OptionsFor = $null; Preview = $null; Timer = [Windows.Threading.DispatcherTimer]::new() }
     foreach ($n in 'BtnFolder', 'TxtFolder', 'BoxStatus', 'TxtStatus', 'TxtHint', 'ChkPollution', 'ChkClaims', 'RowClaims',
-                   'RadGog', 'RadNormal', 'RowChaos', 'ChkChaos', 'RadHard', 'RadEasy', 'TxtClaim', 'TxtLoad', 'TxtDetails', 'BtnUndo', 'BtnApply') { $u[$n] = $win.FindName($n) }
+                   'RadGog', 'RadNormal', 'RowChaos', 'ChkChaos', 'RadHard', 'RadEasy', 'TxtClaim', 'TxtLoad', 'BtnUndo', 'BtnPreview', 'BtnApply') { $u[$n] = $win.FindName($n) }
     $start = if ($env:GOG_ARG) { $env:GOG_ARG } else { Find-ConfigDir }
     $u.TxtFolder.Text = "$start"
     $u.TxtClaim.Text = "$DEFAULT_CHUNKS"
@@ -886,10 +988,10 @@ function New-PatcherWindow {
     $u.Timer.Interval = [TimeSpan]::FromMilliseconds(400)
     $u.Timer.Add_Tick({ Invoke-Safely { Update-Window } })
     foreach ($n in 'TxtFolder', 'TxtClaim', 'TxtLoad') {
-        $u[$n].Add_TextChanged({ $ui.BtnApply.IsEnabled = $false; $ui.Timer.Stop(); $ui.Timer.Start() })
+        $u[$n].Add_TextChanged({ $ui.BtnApply.IsEnabled = $ui.BtnPreview.IsEnabled = $false; $ui.Timer.Stop(); $ui.Timer.Start() })
     }
     foreach ($n in 'ChkPollution', 'ChkClaims', 'ChkChaos', 'RadGog', 'RadNormal', 'RadHard', 'RadEasy') { $u[$n].Add_Click({ Invoke-Safely { Update-Window } }) }
-    # Opening the list makes the window taller: move it up if it no longer fits.
+    # A longer message makes the window taller: move it up if it no longer fits.
     $win.Add_SizeChanged({
         $area = [Windows.SystemParameters]::WorkArea
         if ($ui.Win.Top + $ui.Win.ActualHeight -gt $area.Bottom) {
@@ -897,6 +999,7 @@ function New-PatcherWindow {
         }
     })
     $u.BtnFolder.Add_Click({ Invoke-Safely { Invoke-BrowseClick } })
+    $u.BtnPreview.Add_Click({ Invoke-Safely { Invoke-PreviewClick } })
     $u.BtnApply.Add_Click({ Invoke-Safely { Invoke-ApplyClick } })
     $u.BtnUndo.Add_Click({ Invoke-Safely { Invoke-UndoClick } })
     return $u
@@ -1009,7 +1112,11 @@ if ($todo.Count -eq 0) {
 }
 
 # 2) Ask before changing each file.
+$count = 0
+foreach ($t in $todo) { $count += $t.Count }
 Write-Host "=== Apply changes ==="
+Write-Host "Everything that will change is listed above: $(Format-Count $count 'change') in $(Format-Count $todo.Count 'file')."
+Write-Host "Nothing has been changed yet."
 Write-Host "For each file: y = change it, n = skip it, a = change all remaining, q = quit`n"
 $applyAll = $false
 $run = New-Run $root
