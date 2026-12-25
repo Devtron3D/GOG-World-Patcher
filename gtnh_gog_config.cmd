@@ -7,8 +7,11 @@ set "GOG_TEXT="
 if /i "%~1"=="/text" set "GOG_TEXT=1"
 if defined GOG_TEXT shift
 set "GOG_ARG=%~1"
+if defined GOG_TEXT goto text
+start "GoG World Patcher" /min powershell -NoProfile -ExecutionPolicy Bypass -STA -Command "Invoke-Expression ([System.IO.File]::ReadAllText($env:GOG_SELF))"
+goto :eof
+:text
 powershell -NoProfile -ExecutionPolicy Bypass -STA -Command "Invoke-Expression ([System.IO.File]::ReadAllText($env:GOG_SELF))"
-endlocal
 goto :eof
 #>
 
@@ -39,8 +42,19 @@ function Show-Changed {
     }
 }
 
+# The window's own console is minimized, so anything to read there would be missed.
+# This opens the text version in a normal console instead, with a note on why.
+function Start-TextVersion($why) {
+    $env:GOG_NOTE = $why
+    Start-Process $env:ComSpec "/c `"`"$env:GOG_SELF`" /text `"$env:GOG_ARG`"`""
+}
+
 # Any unexpected error: show it and keep the window open instead of closing.
 trap {
+    if (-not $env:GOG_TEXT) {
+        Start-TextVersion "Unexpected error: $($_.Exception.Message)"
+        exit 1
+    }
     Write-Host "`nUNEXPECTED ERROR: $($_.Exception.Message)" -ForegroundColor Red
     Show-Changed
     [void](Read-Host "`nPress Enter to close")
@@ -100,9 +114,12 @@ $ALLOW_ADD = @('hodgepodge.cfg')
 $CHAOS_CFG = 'hodgepodge.cfg'
 $CHAOS_KEY = 'B:disableModdedChunkPopulation'
 
-# ---- Optional: turn off GregTech pollution (asked at start) ----
+# ---- Optional: GregTech pollution, on (the GTNH default) or off (asked at start) ----
 $POLLUTION_CFG = 'GregTech/Pollution.cfg'
-$POLLUTION_CHANGES = @( (C 'pollution' 'B:"Activate Pollution"' 'false') )
+$POLLUTION_CHANGES = @{
+    on  = @( (C 'pollution' 'B:"Activate Pollution"' 'true') )
+    off = @( (C 'pollution' 'B:"Activate Pollution"' 'false') )
+}
 
 # ---- Optional: Thaumcraft research, hard or easy (asked at start) ----
 # hard = every research is solved at the research table (the GTNH default),
@@ -208,17 +225,28 @@ $LABELS = @{
     'serverutilities.chunkloader.load_offline' = 'Chunks stay loaded while the player is offline'
 }
 
-# For example "OFF  Ender Comets in the End" or "SET  Thaumcraft research: hard".
-function Format-Label($it) {
+function Get-Label($it) {
     $label = if ($LABELS.ContainsKey($it.Key)) { $LABELS[$it.Key] } else { $it.Key }
     if ($it.Key -like 'serverutilities.*') { $label += " (rank $($it.Cat))" }
-    if ($it.Val -eq 'true' -or $it.Val -eq 'false') {
+    return $label
+}
+
+# A setting's value in plain words: on, off, hard, easy or the value itself.
+function Format-Value($key, $val) {
+    if ($val -eq 'true' -or $val -eq 'false') {
         # "disable..." settings work the other way round: true turns the thing off.
-        $on = ($it.Val -eq 'true') -ne ($it.Key -like 'B:disable*')
-        if ($on) { return "ON   $label" } else { return "OFF  $label" }
+        if (($val -eq 'true') -ne ($key -like 'B:disable*')) { return 'on' } else { return 'off' }
     }
-    $val = if ($it.Key -eq 'I:research_difficulty') { if ($it.Val -eq '1') { 'hard' } else { 'easy' } } else { $it.Val }
-    return "SET  $($label): $val"
+    if ($key -eq 'I:research_difficulty') { if ($val -eq '1') { return 'hard' } elseif ($val -eq '-1') { return 'easy' } }
+    return $val
+}
+
+# For example "OFF  Ender Comets in the End" or "SET  Thaumcraft research: hard".
+function Format-Label($it) {
+    $val = Format-Value $it.Key $it.Val
+    if ($val -eq 'on') { return "ON   $(Get-Label $it)" }
+    if ($val -eq 'off') { return "OFF  $(Get-Label $it)" }
+    return "SET  $(Get-Label $it): $val"
 }
 
 $OPEN_RE  = '^\s*(?:"([^"]+)"|([^\s{]+))\s*\{\s*$'
@@ -244,8 +272,8 @@ function Resolve-Rel($root, $rel) {
     return [System.IO.Path]::GetFullPath($p)
 }
 
-function New-Item4($status, $cat, $key, $val, $detail) {
-    [pscustomobject]@{ Status = $status; Cat = $cat; Key = $key; Val = $val; Detail = $detail }
+function New-Item4($status, $cat, $key, $val, $detail, $old = '') {
+    [pscustomobject]@{ Status = $status; Cat = $cat; Key = $key; Val = $val; Detail = $detail; Old = $old }
 }
 
 function Build-NewLines($lines, $replace, $insert) {
@@ -294,7 +322,7 @@ function Get-Plan($path, $changes, $allowAdd) {
                     } else {
                         $indent = ([regex]::Match($line, '^(\s*)')).Groups[1].Value
                         $replace[$i] = "$indent$($key.Trim())=$($c.Val)"
-                        $items.Add((New-Item4 'CHANGE' $c.Cat $c.Key $c.Val "$($val.Trim()) -> $($c.Val) (line $($i + 1))"))
+                        $items.Add((New-Item4 'CHANGE' $c.Cat $c.Key $c.Val "$($val.Trim()) -> $($c.Val) (line $($i + 1))" $val.Trim()))
                     }
                     [void]$pending.Remove($c)
                     break
@@ -348,7 +376,7 @@ function Get-RanksPlan($path, $changes) {
                     $items.Add((New-Item4 'OK' $rank $c.Key $c.Val "already $($c.Val) (line $($i + 1))"))
                 } else {
                     $replace[$i] = "$($key): $($c.Val)"
-                    $items.Add((New-Item4 'CHANGE' $rank $c.Key $c.Val "$val -> $($c.Val) (line $($i + 1))"))
+                    $items.Add((New-Item4 'CHANGE' $rank $c.Key $c.Val "$val -> $($c.Val) (line $($i + 1))" $val))
                 }
                 [void]$pending.Remove($c)
                 break
@@ -442,16 +470,42 @@ function Find-ConfigDir {
     return $null
 }
 
-# The research difficulty set right now: hard, easy or '' (something else).
-function Get-Research($root) {
-    $path = Resolve-Rel $root $RESEARCH_CFG
+# Which of the choices in $changes is set right now, or '' (something else).
+function Get-Current($root, $cfg, $changes) {
+    $path = Resolve-Rel $root $cfg
     if (Test-Path -LiteralPath $path -PathType Leaf) {
-        foreach ($r in 'hard', 'easy') {
+        foreach ($name in $changes.Keys) {
             # [-1]: if the line is repeated, the last one counts.
-            if (@((Get-Plan $path $RESEARCH_CHANGES[$r] $false).Items)[-1].Status -eq 'OK') { return $r }
+            if (@((Get-Plan $path $changes[$name] $false).Items)[-1].Status -eq 'OK') { return $name }
         }
     }
     return ''
+}
+
+# The chunk limits players have right now, or $null if ServerUtilities doesn't use any.
+function Get-Limits($root) {
+    $cfg = Resolve-Rel $root $SU_CFG
+    $ranks = Resolve-Rel $root $RANKS_FILE
+    foreach ($p in $cfg, $ranks) { if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { return $null } }
+    if (@((Get-Plan $cfg $SU_CFG_CHANGES $false).Items | Where-Object { $_.Status -ne 'OK' }).Count -gt 0) { return $null }
+    $now = @{}
+    $rank = ''
+    foreach ($line in (Read-Lines $ranks)) {
+        $s = $line.Trim()
+        if ($s -match '^\[([^\]]+)\]$') { $rank = $Matches[1].Trim() }
+        elseif ($rank -eq 'player' -and $s -match '^serverutilities\.(claims|chunkloader)\.max_chunks\s*:\s*([0-9]+)$') { $now[$Matches[1]] = $Matches[2] }
+    }
+    if ($now.Count -lt 2) { return $null }
+    return [pscustomobject]@{ Claim = $now['claims']; Load = $now['chunkloader'] }
+}
+
+# The name of the instance a config folder belongs to, and the folder that instance is in.
+function Get-Instance($root) {
+    $dir = Split-Path $root -Parent
+    $up = Split-Path $dir -Parent
+    # Not when .minecraft is directly on a drive or in the Windows profile: that folder's name says nothing.
+    if ((Split-Path $dir -Leaf) -in '.minecraft', 'minecraft' -and (Split-Path $up -Parent) -and $up -ne $env:APPDATA) { $dir = $up }
+    return [pscustomobject]@{ Name = Split-Path $dir -Leaf; In = Split-Path $dir -Parent }
 }
 
 # The world settings to write. $world is gog, chaos (GoG with Chaos Islands) or normal.
@@ -505,10 +559,11 @@ function Get-FreshLines($f) {
 }
 
 # Check every file without changing anything. State is found, missing or create.
-# $world is gog, chaos or normal, $research is hard, easy or '' (leave it as it is).
+# $world is gog, chaos or normal, $pollution is on, off or '' (leave it as it is),
+# $research is hard, easy or '' (leave it as it is).
 function Get-Check($root, $world, $pollution, $research, $su, $claim, $load) {
     $targets = Get-WorldTargets $world
-    if ($pollution) { $targets[$POLLUTION_CFG] = $POLLUTION_CHANGES }
+    if ($pollution) { $targets[$POLLUTION_CFG] = $POLLUTION_CHANGES[$pollution] }
     if ($research) { $targets[$RESEARCH_CFG] = @($targets[$RESEARCH_CFG]) + $RESEARCH_CHANGES[$research] }
     if ($su) { $targets[$SU_CFG] = $SU_CFG_CHANGES }
 
@@ -715,78 +770,235 @@ function Show-Problems($problems) {
 }
 
 # ============================= window =============================
+# Colours and control styles for both windows. No other files or packages are needed.
+$STYLES = @'
+    <SolidColorBrush x:Key="Page" Color="#F3F3F3"/>
+    <SolidColorBrush x:Key="Card" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="Edge" Color="#DADADA"/>
+    <SolidColorBrush x:Key="Glyph" Color="#767676"/>
+    <SolidColorBrush x:Key="Ink" Color="#1A1A1A"/>
+    <SolidColorBrush x:Key="Soft" Color="#5C5C5C"/>
+    <SolidColorBrush x:Key="Accent" Color="#005FB8"/>
+    <SolidColorBrush x:Key="OnAccent" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="ready" Color="#005FB8"/>
+    <SolidColorBrush x:Key="good" Color="#0F7B0F"/>
+    <SolidColorBrush x:Key="warn" Color="#9D5D00"/>
+    <SolidColorBrush x:Key="bad" Color="#C42B1C"/>
+    <Style x:Key="Head" TargetType="TextBlock"><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Margin" Value="0,0,0,6"/></Style>
+    <Style x:Key="Note" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="12"/><Setter Property="Foreground" Value="{DynamicResource Soft}"/><Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style x:Key="Icon" TargetType="TextBlock"><Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets"/><Setter Property="FontSize" Value="18"/></Style>
+    <Style x:Key="Box" TargetType="Border">
+      <Setter Property="Background" Value="{DynamicResource Card}"/><Setter Property="BorderBrush" Value="{DynamicResource Edge}"/>
+      <Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="4"/>
+      <Setter Property="Padding" Value="14,6"/><Setter Property="Margin" Value="0,0,0,14"/>
+    </Style>
+    <Style x:Key="Line" TargetType="Border">
+      <Setter Property="Height" Value="1"/><Setter Property="Background" Value="{DynamicResource Edge}"/><Setter Property="Margin" Value="-14,5"/>
+    </Style>
+    <Style x:Key="Focus"><Setter Property="Control.Template"><Setter.Value><ControlTemplate>
+      <Rectangle Margin="-3" RadiusX="6" RadiusY="6" StrokeThickness="2" Stroke="{DynamicResource Ink}"/>
+    </ControlTemplate></Setter.Value></Setter></Style>
+    <Style TargetType="Button">
+      <Setter Property="Background" Value="{DynamicResource Card}"/><Setter Property="BorderBrush" Value="{DynamicResource Edge}"/>
+      <Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="Padding" Value="14,0"/>
+      <Setter Property="MinHeight" Value="32"/><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Border Name="Face" CornerRadius="4" BorderThickness="1" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}">
+          <Grid>
+            <Border Name="Shade" CornerRadius="3" Background="Black" Opacity="0"/>
+            <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+          </Grid>
+        </Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Shade" Property="Opacity" Value="0.06"/></Trigger>
+          <Trigger Property="IsPressed" Value="True"><Setter TargetName="Shade" Property="Opacity" Value="0.14"/></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Face" Property="Opacity" Value="0.4"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="Main" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background" Value="{DynamicResource Accent}"/><Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
+      <Setter Property="Foreground" Value="{DynamicResource OnAccent}"/><Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style TargetType="CheckBox">
+      <Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
+        <DockPanel Name="Row" Background="Transparent">
+          <Border Name="Face" Width="18" Height="18" Margin="0,4,10,0" VerticalAlignment="Top" CornerRadius="4" BorderThickness="1"
+                  Background="{DynamicResource Card}" BorderBrush="{DynamicResource Glyph}">
+            <Path Name="Mark" Data="M3.5,8.2 L6.6,11.3 L12.6,5.2" StrokeThickness="1.6" Stroke="{DynamicResource OnAccent}" Visibility="Collapsed"/>
+          </Border>
+          <ContentPresenter Margin="0,3,0,4" RecognizesAccessKey="True"/>
+        </DockPanel>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
+          <Trigger Property="IsChecked" Value="True">
+            <Setter TargetName="Face" Property="Background" Value="{DynamicResource Accent}"/><Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+            <Setter TargetName="Mark" Property="Visibility" Value="Visible"/>
+          </Trigger>
+          <Trigger Property="IsChecked" Value="{x:Null}">
+            <Setter TargetName="Mark" Property="Data" Value="M4,8 L12,8"/><Setter TargetName="Mark" Property="Stroke" Value="{DynamicResource Ink}"/>
+            <Setter TargetName="Mark" Property="Visibility" Value="Visible"/>
+          </Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Row" Property="Opacity" Value="0.4"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="RadioButton">
+      <Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
+        <DockPanel Name="Row" Background="Transparent">
+          <Border Name="Face" Width="18" Height="18" Margin="0,4,10,0" VerticalAlignment="Top" CornerRadius="9" BorderThickness="1"
+                  Background="{DynamicResource Card}" BorderBrush="{DynamicResource Glyph}">
+            <Ellipse Name="Mark" Width="8" Height="8" Fill="{DynamicResource OnAccent}" Visibility="Collapsed"/>
+          </Border>
+          <ContentPresenter Margin="0,3,0,4" RecognizesAccessKey="True"/>
+        </DockPanel>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
+          <Trigger Property="IsChecked" Value="True">
+            <Setter TargetName="Face" Property="Background" Value="{DynamicResource Accent}"/><Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+            <Setter TargetName="Mark" Property="Visibility" Value="Visible"/>
+          </Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Row" Property="Opacity" Value="0.4"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="TextBox">
+      <Setter Property="Background" Value="{DynamicResource Card}"/><Setter Property="BorderBrush" Value="{DynamicResource Glyph}"/>
+      <Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="Padding" Value="8,0"/>
+      <Setter Property="MinHeight" Value="32"/><Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox">
+        <Border Name="Face" CornerRadius="4" BorderThickness="1" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}">
+          <ScrollViewer Name="PART_ContentHost" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" Focusable="False"/>
+        </Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+  
+'@
+
 $XAML = @'
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="GoG World Patcher - GTNH 2.9" Width="600" SizeToContent="Height" ResizeMode="CanMinimize"
-        WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" FontSize="14" Background="White"
-        UseLayoutRounding="True">
-  <StackPanel Margin="20">
-    <TextBlock Text="Game folder" FontWeight="Bold" Margin="0,0,0,4"/>
-    <DockPanel>
-      <Button Name="BtnFolder" DockPanel.Dock="Right" Content="_Browse..." Padding="14,5" Margin="8,0,0,0"/>
-      <TextBox Name="TxtFolder" Padding="4,5" VerticalContentAlignment="Center" AutomationProperties.Name="Game folder"/>
-    </DockPanel>
-    <Border Name="BoxStatus" CornerRadius="4" Padding="14,10" Margin="0,14,0,14">
+        WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" FontSize="14" UseLayoutRounding="True"
+        Background="{DynamicResource Page}" Foreground="{DynamicResource Ink}">
+  <Window.Resources>@STYLES@</Window.Resources>
+  <Grid>
+    <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <ScrollViewer Name="Options" VerticalScrollBarVisibility="Auto" Focusable="False">
+      <StackPanel Margin="20,12,20,16">
+        <TextBlock Text="Game folder" Style="{StaticResource Head}"/>
+        <Border Style="{StaticResource Box}">
+          <StackPanel>
+            <DockPanel>
+              <Button Name="BtnEdit" DockPanel.Dock="Right" Content="Change _folder" Margin="12,0,0,0" VerticalAlignment="Center"/>
+              <TextBlock Style="{StaticResource Icon}" Text="&#xE8B7;" Margin="0,0,12,0" VerticalAlignment="Center"/>
+              <StackPanel VerticalAlignment="Center">
+                <TextBlock Name="TxtName" TextTrimming="CharacterEllipsis"/>
+                <TextBlock Name="TxtPath" Style="{StaticResource Note}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+              </StackPanel>
+            </DockPanel>
+            <DockPanel Name="RowFolder" Margin="0,8,0,4">
+              <Button Name="BtnFolder" DockPanel.Dock="Right" Content="_Browse..." Margin="8,0,0,0"/>
+              <TextBox Name="TxtFolder" AutomationProperties.Name="Game folder"/>
+            </DockPanel>
+          </StackPanel>
+        </Border>
+        <TextBlock Style="{StaticResource Head}"><Run Text="World"/><Run Text="  Only affects new chunks" FontSize="12" FontWeight="Normal" Foreground="{DynamicResource Soft}"/></TextBlock>
+        <Border Style="{StaticResource Box}">
+          <StackPanel>
+            <RadioButton Name="RadGog" GroupName="World" IsChecked="True" AutomationProperties.Name="World: Garden of Grind">
+              <StackPanel><AccessText Text="_Garden of Grind"/><TextBlock Style="{StaticResource Note}" Text="Empty skyblock world"/></StackPanel>
+            </RadioButton>
+            <StackPanel Name="RowChaos" Margin="28,0,0,0">
+              <CheckBox Name="ChkChaos" AutomationProperties.Name="Let Chaos Islands generate"
+                        AutomationProperties.HelpText="For Chaos Crystals, late in the game. Ore asteroids will then generate in space too.">
+                <StackPanel><AccessText Text="Let Chaos _Islands generate"/><TextBlock Style="{StaticResource Note}" Text="For Chaos Crystals, late in the game. Ore asteroids will then generate in space too."/></StackPanel>
+              </CheckBox>
+            </StackPanel>
+            <RadioButton Name="RadNormal" GroupName="World" AutomationProperties.Name="World: normal GTNH, turn Garden of Grind off">
+              <StackPanel><AccessText Text="_Normal GTNH"/><TextBlock Style="{StaticResource Note}" Text="Standard world generation. Turns Garden of Grind off."/></StackPanel>
+            </RadioButton>
+          </StackPanel>
+        </Border>
+        <TextBlock Text="Extras" Style="{StaticResource Head}"/>
+        <Border Style="{StaticResource Box}" Margin="0">
+          <StackPanel>
+            <CheckBox Name="ChkPollution" AutomationProperties.Name="GregTech pollution">
+              <StackPanel><AccessText Text="GregTech _pollution"/><TextBlock Name="TxtPollution" Style="{StaticResource Note}"/></StackPanel>
+            </CheckBox>
+            <Border Style="{StaticResource Line}"/>
+            <DockPanel>
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <RadioButton Name="RadHard" GroupName="Research" Content="_Hard" Margin="12,0,0,0" AutomationProperties.Name="Thaumcraft research: hard"/>
+                <RadioButton Name="RadEasy" GroupName="Research" Content="_Easy" Margin="20,0,0,0" AutomationProperties.Name="Thaumcraft research: easy"/>
+              </StackPanel>
+              <StackPanel VerticalAlignment="Center">
+                <TextBlock Text="Thaumcraft research"/>
+                <TextBlock Name="TxtResearch" Style="{StaticResource Note}"/>
+              </StackPanel>
+            </DockPanel>
+            <Border Style="{StaticResource Line}"/>
+            <CheckBox Name="ChkClaims" AutomationProperties.Name="Change chunk limits">
+              <StackPanel><AccessText Text="Change _chunk limits"/><TextBlock Name="TxtLimits" Style="{StaticResource Note}"/></StackPanel>
+            </CheckBox>
+            <StackPanel Name="RowClaims" Margin="28,4,0,4">
+              <StackPanel Orientation="Horizontal">
+                <TextBlock Text="Claim" VerticalAlignment="Center"/>
+                <TextBox Name="TxtClaim" Width="72" Margin="8,0,20,0" MaxLength="6" AutomationProperties.Name="Chunks each player can claim"/>
+                <TextBlock Text="Load" VerticalAlignment="Center"/>
+                <TextBox Name="TxtLoad" Width="72" Margin="8,0,12,0" MaxLength="6" AutomationProperties.Name="Chunks each player can load"/>
+                <TextBlock Text="chunks per player" VerticalAlignment="Center"/>
+              </StackPanel>
+              <TextBlock Style="{StaticResource Note}" Margin="0,6,0,0" Text="Limits add up across a team. Thousands of loaded chunks can slow the game down."/>
+            </StackPanel>
+          </StackPanel>
+        </Border>
+      </StackPanel>
+    </ScrollViewer>
+    <Border Grid.Row="1" Background="{DynamicResource Card}" BorderBrush="{DynamicResource Edge}" BorderThickness="0,1,0,0" Padding="20,12">
       <StackPanel>
-        <TextBlock Name="TxtStatus" FontSize="16" FontWeight="Bold" TextWrapping="Wrap"/>
-        <TextBlock Name="TxtHint" TextWrapping="Wrap" Margin="0,4,0,0"/>
+        <DockPanel>
+          <TextBlock Name="IcoStatus" Style="{StaticResource Icon}" Margin="0,1,10,0" VerticalAlignment="Top"/>
+          <StackPanel>
+            <TextBlock Name="TxtStatus" FontWeight="SemiBold" TextWrapping="Wrap"/>
+            <TextBlock Name="TxtHint" Style="{StaticResource Note}"/>
+          </StackPanel>
+        </DockPanel>
+        <DockPanel Margin="0,12,0,0" LastChildFill="False">
+          <Button Name="BtnUndo" DockPanel.Dock="Left" Content="_Undo last run"/>
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+            <Button Name="BtnPreview" Content="Pre_view" MinWidth="90"/>
+            <Button Name="BtnApply" Content="_Apply" MinWidth="120" Margin="8,0,0,0" Style="{StaticResource Main}"/>
+          </StackPanel>
+        </DockPanel>
       </StackPanel>
     </Border>
-    <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
-      <TextBlock Text="World:" VerticalAlignment="Center"/>
-      <RadioButton Name="RadGog" GroupName="World" Content="_Garden of Grind" IsChecked="True" Margin="14,0,0,0" VerticalContentAlignment="Center"
-                   AutomationProperties.Name="World: Garden of Grind"/>
-      <RadioButton Name="RadNormal" GroupName="World" Content="_Normal GTNH (turn GoG off)" Margin="18,0,0,0" VerticalContentAlignment="Center"
-                   AutomationProperties.Name="World: normal GTNH, turn Garden of Grind off"/>
-    </StackPanel>
-    <StackPanel Name="RowChaos" Margin="22,0,0,14">
-      <CheckBox Name="ChkChaos" Content="Let Chaos _Islands generate (late game)"/>
-      <TextBlock Text="Leave off until you need Chaos Crystals. Ore asteroids will then generate in space too."
-                 FontSize="12" Foreground="#555555" TextWrapping="Wrap" Margin="0,4,0,0"/>
-    </StackPanel>
-    <CheckBox Name="ChkPollution" Content="Turn off GregTech _pollution" Margin="0,0,0,10"/>
-    <CheckBox Name="ChkClaims" Content="Set up _chunk claiming and chunk loading"/>
-    <StackPanel Name="RowClaims" Margin="22,8,0,0">
-      <StackPanel Orientation="Horizontal">
-        <TextBlock Text="Claim" VerticalAlignment="Center"/>
-        <TextBox Name="TxtClaim" Width="70" Margin="8,0,20,0" Padding="4,3" MaxLength="6" AutomationProperties.Name="Chunks each player can claim"/>
-        <TextBlock Text="Load" VerticalAlignment="Center"/>
-        <TextBox Name="TxtLoad" Width="70" Margin="8,0,12,0" Padding="4,3" MaxLength="6" AutomationProperties.Name="Chunks each player can load"/>
-        <TextBlock Text="chunks per player" VerticalAlignment="Center"/>
-      </StackPanel>
-      <TextBlock Text="Limits add up across a team. Thousands of loaded chunks can slow the game down."
-                 FontSize="12" Foreground="#555555" TextWrapping="Wrap" Margin="0,6,0,0"/>
-    </StackPanel>
-    <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
-      <TextBlock Text="Thaumcraft research:" VerticalAlignment="Center"/>
-      <RadioButton Name="RadHard" GroupName="Research" Content="_Hard" Margin="14,0,0,0" VerticalContentAlignment="Center"
-                   AutomationProperties.Name="Thaumcraft research: hard"/>
-      <RadioButton Name="RadEasy" GroupName="Research" Content="_Easy" Margin="18,0,0,0" VerticalContentAlignment="Center"
-                   AutomationProperties.Name="Thaumcraft research: easy"/>
-    </StackPanel>
-    <TextBlock Text="Hard: solve it at the research table (GTNH default). Easy: buy it with research points."
-               FontSize="12" Foreground="#555555" TextWrapping="Wrap" Margin="0,4,0,0"/>
-    <DockPanel Margin="0,20,0,0" LastChildFill="False">
-      <Button Name="BtnUndo" DockPanel.Dock="Left" Content="_Undo last run" Padding="14,7"/>
-      <Button Name="BtnApply" DockPanel.Dock="Right" Content="_Apply" Padding="34,7" FontWeight="Bold"/>
-      <Button Name="BtnPreview" DockPanel.Dock="Right" Content="_Show what will change" Padding="14,7" Margin="0,0,10,0"/>
-    </DockPanel>
-  </StackPanel>
+  </Grid>
 </Window>
 '@
 
-# The list opened by "Show what will change".
+# The list opened by "Preview".
 $PREVIEW_XAML = @'
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-        Title="What will change - GoG World Patcher" Width="640" Height="560" MinWidth="420" MinHeight="300"
-        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" FontFamily="Segoe UI" FontSize="14" Background="White"
-        UseLayoutRounding="True">
-  <DockPanel Margin="20">
-    <TextBlock Name="TxtTitle" DockPanel.Dock="Top" FontSize="16" FontWeight="Bold" TextWrapping="Wrap"/>
-    <TextBlock Name="TxtNote" DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,4,0,12"/>
-    <Button Name="BtnClose" DockPanel.Dock="Bottom" Content="_Close" IsDefault="True" IsCancel="True"
-            HorizontalAlignment="Right" Padding="28,7" Margin="0,14,0,0"/>
-    <TextBox Name="TxtList" IsReadOnly="True" Padding="8" FontFamily="Consolas" FontSize="13" TextWrapping="Wrap"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Preview - GoG World Patcher" Width="600" Height="520" MinWidth="420" MinHeight="300"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" FontFamily="Segoe UI" FontSize="14" UseLayoutRounding="True"
+        Background="{DynamicResource Page}" Foreground="{DynamicResource Ink}">
+  <Window.Resources>@STYLES@</Window.Resources>
+  <DockPanel Margin="20,16">
+    <TextBlock Name="TxtTitle" DockPanel.Dock="Top" FontSize="20" FontWeight="SemiBold" TextWrapping="Wrap"/>
+    <TextBlock Style="{StaticResource Note}" DockPanel.Dock="Top" Margin="0,2,0,12"
+               Text="This is only a list. Nothing is changed until you click Apply in the main window."/>
+    <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0" LastChildFill="False">
+      <CheckBox Name="ChkDetails" DockPanel.Dock="Left" Content="Show file _details" VerticalAlignment="Center"/>
+      <Button Name="BtnClose" DockPanel.Dock="Right" Content="_Close" IsDefault="True" IsCancel="True" MinWidth="90"/>
+    </DockPanel>
+    <TextBox Name="TxtList" IsReadOnly="True" Padding="12,8" VerticalContentAlignment="Stretch" TextWrapping="Wrap"
              VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Everything that will change"/>
   </DockPanel>
 </Window>
@@ -797,11 +1009,42 @@ $CHAOS_NOTE = 'Only new chunks are affected: parts of the End you already visite
 
 function Format-Count($n, $word) { if ($n -eq 1) { "1 $word" } else { "$n $($word)s" } }
 
+function New-Window($xaml) {
+    $win = [Windows.Markup.XamlReader]::Parse($xaml.Replace('@STYLES@', $STYLES))
+    if ([Windows.SystemParameters]::HighContrast) {
+        # A Windows contrast theme is on: use its colours instead of ours.
+        $sys = [Windows.SystemColors]
+        foreach ($k in 'Page', 'Card') { $win.Resources[$k] = $sys::WindowBrush }
+        foreach ($k in 'Edge', 'Glyph', 'Ink', 'Soft', 'ready', 'good', 'warn', 'bad') { $win.Resources[$k] = $sys::WindowTextBrush }
+        $win.Resources['Accent'] = $sys::HighlightBrush
+        $win.Resources['OnAccent'] = $sys::HighlightTextBrush
+    }
+    return $win
+}
+
+# $kind is ready, good, warn or bad: the icon and its colour.
 function Set-Status($kind, $title, $hint) {
-    $color = switch ($kind) { 'ready' { '#E3EEFB' } 'good' { '#E1F3E5' } 'warn' { '#FFF1D2' } default { '#FBE3E4' } }
-    $ui.BoxStatus.Background = [Windows.Media.BrushConverter]::new().ConvertFromString($color)
+    $ui.IcoStatus.Text = [string][char]$(switch ($kind) { 'ready' { 0xE946 } 'good' { 0xE930 } 'warn' { 0xE7BA } default { 0xEA39 } })
+    $ui.IcoStatus.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $kind)
     $ui.TxtStatus.Text = $title
     $ui.TxtHint.Text = $hint
+}
+
+function Show-Part($part, $show) { $part.Visibility = if ($show) { 'Visible' } else { 'Collapsed' } }
+
+# The game folder: its name, or the box to type or browse for another one.
+function Show-Folder($root) {
+    if (-not $root) { $ui.EditFolder = $true }
+    Show-Part $ui.RowFolder $ui.EditFolder
+    Show-Part $ui.BtnEdit ([bool]$root)
+    Show-Part $ui.TxtPath ([bool]$root)
+    $ui.BtnEdit.Content = if ($ui.EditFolder) { '_Done' } else { 'Change _folder' }
+    if ($root) {
+        $inst = Get-Instance $root
+        $ui.TxtName.Text = $inst.Name
+        $ui.TxtPath.Text = $inst.In
+        $ui.TxtPath.ToolTip = $root
+    } else { $ui.TxtName.Text = 'No GTNH folder chosen' }
 }
 
 function Show-Box($text, $buttons, $icon, $default = 'None') {
@@ -818,11 +1061,40 @@ function Get-Missing($check) {
     }
 }
 
-# The list for "Show what will change": changes first, then what stays as it is.
+# The list for "Preview" in plain words: what is missing, what changes, what stays.
 function Format-Preview($check, $claim, $load) {
+    $dot = "  $([char]0x2022)  "
+    $arrow = [char]0x2192
     $out = @()
     if ($check.Problems.Count -gt 0) {
-        $out += 'NOT FOUND, will not be changed:'
+        $out += 'Not found, will not be changed'
+        $out += Get-Missing $check | ForEach-Object { "$dot$_" }
+        $out += ''
+    }
+    if ($check.Todo.Count -gt 0) {
+        $out += 'Will change'
+        foreach ($f in $check.Todo) {
+            if ($f.State -eq 'create') { $out += "$($dot)New file with the chunk limits: $claim claimed, $load loaded per player" }
+            foreach ($it in $f.Items) {
+                if ($it.Status -eq 'CHANGE') { $out += "$dot$(Get-Label $it): $(Format-Value $it.Key $it.Old) $arrow $(Format-Value $it.Key $it.Val)" }
+                if ($it.Status -eq 'ADD') { $out += "$dot$(Get-Label $it): $(Format-Value $it.Key $it.Val)" }
+            }
+        }
+        $out += ''
+    }
+    $same = @($check.Files | ForEach-Object { $_.Items } | Where-Object { $_.Status -eq 'OK' })
+    if ($same.Count -gt 0) {
+        $out += 'Stays as it is'
+        foreach ($it in $same) { $out += "$dot$(Get-Label $it): $(Format-Value $it.Key $it.Val)" }
+    }
+    return ($out -join "`r`n").TrimEnd()
+}
+
+# The same list with the files, setting names and line numbers.
+function Format-Details($check, $claim, $load) {
+    $out = @()
+    if ($check.Problems.Count -gt 0) {
+        $out += 'Not found, will not be changed:'
         foreach ($p in $check.Problems) { $out += "  - $p" }
         $out += ''
     }
@@ -834,10 +1106,12 @@ function Format-Preview($check, $claim, $load) {
         }
         $out += ''
     }
-    $same = @($check.Files | ForEach-Object { $_.Items } | Where-Object { $_.Status -eq 'OK' })
-    if ($same.Count -gt 0) {
-        $out += 'Already set, stays as it is:'
-        foreach ($it in $same) { $out += "  $(Format-Label $it)" }
+    foreach ($f in $check.Files) {
+        $same = @($f.Items | Where-Object { $_.Status -eq 'OK' })
+        if ($same.Count -eq 0) { continue }
+        $out += "$($f.Rel), stays as it is"
+        foreach ($it in $same) { $out += "  $(Format-Label $it)", "       $($it.Key): $($it.Detail)" }
+        $out += ''
     }
     return ($out -join "`r`n").TrimEnd()
 }
@@ -848,25 +1122,54 @@ function Update-Window {
     $ui.Timer.Stop()
     $ui.BtnApply.IsEnabled = $false
     $ui.BtnPreview.IsEnabled = $false
-    $ui.BtnUndo.IsEnabled = $false
-    $ui.Root = $null
-    $su = [bool]$ui.ChkClaims.IsChecked
-    $ui.RowClaims.IsEnabled = $su
-    $ui.RowChaos.IsEnabled = -not $ui.RadNormal.IsChecked
 
     $folder = $ui.TxtFolder.Text.Trim().Trim('"')
+    $root = if ($folder) { try { Resolve-ConfigDir $folder } catch { $null } }
+    $ui.Root = $root
+    Show-Folder $root
+    # If the undo list can't be read right now, clicking the button explains why.
+    $canUndo = if ($root) { try { (Read-Runs $root).Count -gt 0 } catch { $true } } else { $false }
+    $ui.BtnUndo.IsEnabled = $canUndo
+    Show-Part $ui.BtnUndo $canUndo
     if (-not $folder) {
         Set-Status 'warn' 'Choose your GTNH folder' 'Click Browse and pick your instance folder (the one with .minecraft in it).'
         return
     }
-    $root = try { Resolve-ConfigDir $folder } catch { $null }
     if (-not $root) {
         Set-Status 'bad' 'No GTNH configs found in this folder' 'Pick your instance, .minecraft or config folder. If this is the right one, start the game once, close it and try again.'
         return
     }
-    $ui.Root = $root
-    # If the undo list can't be read right now, clicking the button explains why.
-    $ui.BtnUndo.IsEnabled = try { (Read-Runs $root).Count -gt 0 } catch { $true }
+
+    try {
+        $limits = Get-Limits $root
+        # For a newly chosen folder, start with the settings it has now.
+        if ($ui.OptionsFor -ne $root) {
+            $ui.ChkChaos.IsChecked = Test-Chaos $root
+            $now = Get-Current $root $RESEARCH_CFG $RESEARCH_CHANGES
+            $ui.RadHard.IsChecked = $now -eq 'hard'
+            $ui.RadEasy.IsChecked = $now -eq 'easy'
+            $now = Get-Current $root $POLLUTION_CFG $POLLUTION_CHANGES
+            $ui.ChkPollution.IsChecked = if ($now) { $now -eq 'on' } else { $null }   # a dash: unknown, leave it as it is
+            $ui.Loading = $true   # these are not typed by the user
+            $ui.TxtClaim.Text = if ($limits) { $limits.Claim } else { "$DEFAULT_CHUNKS" }
+            $ui.TxtLoad.Text = if ($limits) { $limits.Load } else { "$DEFAULT_CHUNKS" }
+            $ui.Loading = $false
+            $ui.OptionsFor = $root
+        }
+    } catch {
+        $ui.Loading = $false
+        Set-Status 'bad' "Couldn't read the configs" $_.Exception.GetBaseException().Message
+        return
+    }
+    $research = if ($ui.RadEasy.IsChecked) { 'easy' } elseif ($ui.RadHard.IsChecked) { 'hard' } else { '' }
+    $pollution = if ($null -eq $ui.ChkPollution.IsChecked) { '' } elseif ($ui.ChkPollution.IsChecked) { 'on' } else { 'off' }
+    $world = if ($ui.RadNormal.IsChecked) { 'normal' } elseif ($ui.ChkChaos.IsChecked) { 'chaos' } else { 'gog' }
+    $su = [bool]$ui.ChkClaims.IsChecked
+    Show-Part $ui.RowChaos ($world -ne 'normal')
+    Show-Part $ui.RowClaims $su
+    $ui.TxtPollution.Text = switch ($pollution) { 'on' { 'On, as in normal GTNH' } 'off' { 'Off' } default { 'Setting not found, stays as it is' } }
+    $ui.TxtResearch.Text = switch ($research) { 'easy' { 'Buy it with research points' } 'hard' { 'Solve it at the research table (GTNH default)' } default { 'Choose hard or easy, or leave it as it is' } }
+    $ui.TxtLimits.Text = if ($limits) { "Now $($limits.Claim) claimed and $($limits.Load) loaded per player" } else { 'Not set up yet' }
 
     $claim = ConvertTo-Chunks $ui.TxtClaim.Text
     $load = ConvertTo-Chunks $ui.TxtLoad.Text
@@ -874,19 +1177,7 @@ function Update-Window {
         Set-Status 'bad' 'Check the chunk limits' "Enter whole numbers from 0 to $MAX_CHUNKS."
         return
     }
-    try {
-        # For a newly chosen folder, start with the Chaos Islands and research settings it has now.
-        if ($ui.OptionsFor -ne $root) {
-            $ui.ChkChaos.IsChecked = Test-Chaos $root
-            $now = Get-Research $root
-            $ui.RadHard.IsChecked = $now -eq 'hard'
-            $ui.RadEasy.IsChecked = $now -eq 'easy'
-            $ui.OptionsFor = $root
-        }
-        $research = if ($ui.RadEasy.IsChecked) { 'easy' } elseif ($ui.RadHard.IsChecked) { 'hard' } else { '' }
-        $world = if ($ui.RadNormal.IsChecked) { 'normal' } elseif ($ui.ChkChaos.IsChecked) { 'chaos' } else { 'gog' }
-        $check = Get-Check $root $world ([bool]$ui.ChkPollution.IsChecked) $research $su $claim $load
-    } catch {
+    try { $check = Get-Check $root $world $pollution $research $su $claim $load } catch {
         Set-Status 'bad' "Couldn't read the configs" $_.Exception.GetBaseException().Message
         return
     }
@@ -897,16 +1188,20 @@ function Update-Window {
     $ui.Preview = [pscustomobject]@{
         Title = if ($changes -gt 0) { $what } else { 'Nothing will be changed' }
         Text  = Format-Preview $check $claim $load
+        Details = Format-Details $check $claim $load
     }
     if ($check.Problems.Count -gt 0) {
         $missing = "$(Format-Count $check.Problems.Count 'item') not found"
-        $why = 'Click Show what will change to see what is missing. Starting the game once and closing it often fixes this.'
+        $why = 'Click Preview to see what is missing. Starting the game once and closing it often fixes this.'
         if ($changes -gt 0) { Set-Status 'warn' "$what ready, but $missing" "$why Apply asks you first, then changes only what was found." }
         else { Set-Status 'warn' "Nothing to change, but $missing" $why }
     } elseif ($changes -gt 0) {
-        $hint = 'Close Minecraft before you apply. Every changed file is backed up first.'
-        if ($world -eq 'normal') { $hint += " $NORMAL_NOTE" }
-        if ($world -eq 'chaos') { $hint += " $CHAOS_NOTE" }
+        # One line each, so the buttons below stay where they are.
+        $hint = switch ($world) {
+            'normal' { 'Close Minecraft first. Chunks that already exist stay as they are.' }
+            'chaos' { 'Close Minecraft first. Parts of the End you already visited stay empty.' }
+            default { 'Close Minecraft first. Every changed file is backed up.' }
+        }
         Set-Status 'ready' "Ready: $what" $hint
     } else {
         Set-Status 'good' 'Already set up' 'Everything selected here is already set correctly.'
@@ -916,10 +1211,15 @@ function Update-Window {
 }
 
 function New-PreviewWindow($preview) {
-    $win = [Windows.Markup.XamlReader]::Parse($PREVIEW_XAML)
+    $win = New-Window $PREVIEW_XAML
+    $list = $win.FindName('TxtList')
     $win.FindName('TxtTitle').Text = $preview.Title
-    $win.FindName('TxtNote').Text = 'This is only a list. Nothing is changed until you click Apply in the main window.'
-    $win.FindName('TxtList').Text = $preview.Text
+    $list.Text = $preview.Text
+    $win.FindName('ChkDetails').Add_Click({
+        $list.Text = if ($this.IsChecked) { $preview.Details } else { $preview.Text }
+        $list.FontFamily = if ($this.IsChecked) { 'Consolas' } else { 'Segoe UI' }
+        $list.FontSize = if ($this.IsChecked) { 12 } else { 14 }
+    }.GetNewClosure())
     return $win
 }
 
@@ -945,7 +1245,7 @@ function Invoke-ApplyClick {
     if ($check.Problems.Count -gt 0) {
         $missing = @(Get-Missing $check)
         $q = "Could not be found:`n`n" + (($missing | Select-Object -First 12 | ForEach-Object { "  - $_" }) -join "`n")
-        if ($missing.Count -gt 12) { $q += "`n  ... and $($missing.Count - 12) more, see Show what will change" }
+        if ($missing.Count -gt 12) { $q += "`n  ... and $($missing.Count - 12) more, see Preview" }
         $q += "`n`nNothing has been changed yet.`n`nOK: skip these and change the rest.`nCancel: change nothing."
         if ((Show-Box $q 'OKCancel' 'Warning' 'Cancel') -ne 'OK') {
             Set-Status 'warn' 'Cancelled: nothing was changed' 'Starting the game once and closing it often brings missing files and settings back.'
@@ -992,10 +1292,12 @@ function Invoke-UndoClick {
     if ((Show-Box $q 'YesNo' 'Question') -ne 'Yes') { return }
     try { $lost = Invoke-Undo $undo } catch {
         $msg = "Could not put back every file:`n$($_.Exception.GetBaseException().Message)`n`nClose Minecraft and any program using the file, then click Undo last run again."
+        $ui.OptionsFor = $null
         [void](Update-Window)
         [void](Show-Box $msg 'OK' 'Error')
         return
     }
+    $ui.OptionsFor = $null   # show the settings that were put back
     [void](Update-Window)
     if ($lost.Count -gt 0) {
         [void](Show-Box "These files could not be put back, because their backup is gone:`n`n$($lost -join "`n")" 'OK' 'Warning')
@@ -1013,8 +1315,15 @@ function Invoke-BrowseClick {
     if ($now -and (Test-Path -LiteralPath $now -PathType Container)) { $dlg.SelectedPath = $now }
     if ($dlg.ShowDialog() -eq 'OK') {
         $ui.TxtFolder.Text = $dlg.SelectedPath
+        $ui.EditFolder = $false
         [void](Update-Window)
     }
+}
+
+function Invoke-EditClick {
+    $ui.EditFolder = -not $ui.EditFolder
+    [void](Update-Window)
+    if ($ui.EditFolder) { [void]$ui.TxtFolder.Focus(); $ui.TxtFolder.SelectAll() }
 }
 
 # Run a click handler. An error is shown in a message instead of closing the window.
@@ -1024,20 +1333,20 @@ function Invoke-Safely($action) {
 
 function New-PatcherWindow {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
-    $win = [Windows.Markup.XamlReader]::Parse($XAML)
-    $u = @{ Win = $win; Root = $null; OptionsFor = $null; Preview = $null; Timer = [Windows.Threading.DispatcherTimer]::new() }
-    foreach ($n in 'BtnFolder', 'TxtFolder', 'BoxStatus', 'TxtStatus', 'TxtHint', 'ChkPollution', 'ChkClaims', 'RowClaims',
-                   'RadGog', 'RadNormal', 'RowChaos', 'ChkChaos', 'RadHard', 'RadEasy', 'TxtClaim', 'TxtLoad', 'BtnUndo', 'BtnPreview', 'BtnApply') { $u[$n] = $win.FindName($n) }
+    $win = New-Window $XAML
+    $win.MaxHeight = [Windows.SystemParameters]::WorkArea.Height   # on a small screen the options scroll
+    $u = @{ Win = $win; Root = $null; OptionsFor = $null; Preview = $null; EditFolder = $false; Loading = $false; Timer = [Windows.Threading.DispatcherTimer]::new() }
+    foreach ($n in 'BtnEdit', 'TxtName', 'TxtPath', 'RowFolder', 'BtnFolder', 'TxtFolder', 'RadGog', 'RadNormal', 'RowChaos', 'ChkChaos',
+                   'ChkPollution', 'TxtPollution', 'RadHard', 'RadEasy', 'TxtResearch', 'ChkClaims', 'TxtLimits', 'RowClaims', 'TxtClaim', 'TxtLoad',
+                   'IcoStatus', 'TxtStatus', 'TxtHint', 'BtnUndo', 'BtnPreview', 'BtnApply') { $u[$n] = $win.FindName($n) }
     $start = if ($env:GOG_ARG) { $env:GOG_ARG } else { Find-ConfigDir }
     $u.TxtFolder.Text = "$start"
-    $u.TxtClaim.Text = "$DEFAULT_CHUNKS"
-    $u.TxtLoad.Text = "$DEFAULT_CHUNKS"
 
     # Typing waits a moment before checking; everything else checks right away.
     $u.Timer.Interval = [TimeSpan]::FromMilliseconds(400)
     $u.Timer.Add_Tick({ Invoke-Safely { Update-Window } })
     foreach ($n in 'TxtFolder', 'TxtClaim', 'TxtLoad') {
-        $u[$n].Add_TextChanged({ $ui.BtnApply.IsEnabled = $ui.BtnPreview.IsEnabled = $ui.BtnUndo.IsEnabled = $false; $ui.Timer.Stop(); $ui.Timer.Start() })
+        $u[$n].Add_TextChanged({ if ($ui.Loading) { return }; $ui.BtnApply.IsEnabled = $ui.BtnPreview.IsEnabled = $ui.BtnUndo.IsEnabled = $false; $ui.Timer.Stop(); $ui.Timer.Start() })
     }
     foreach ($n in 'ChkPollution', 'ChkClaims', 'ChkChaos', 'RadGog', 'RadNormal', 'RadHard', 'RadEasy') { $u[$n].Add_Click({ Invoke-Safely { Update-Window } }) }
     # A longer message makes the window taller: move it up if it no longer fits.
@@ -1047,6 +1356,7 @@ function New-PatcherWindow {
             $ui.Win.Top = [Math]::Max($area.Top, $area.Bottom - $ui.Win.ActualHeight)
         }
     })
+    $u.BtnEdit.Add_Click({ Invoke-Safely { Invoke-EditClick } })
     $u.BtnFolder.Add_Click({ Invoke-Safely { Invoke-BrowseClick } })
     $u.BtnPreview.Add_Click({ Invoke-Safely { Invoke-PreviewClick } })
     $u.BtnApply.Add_Click({ Invoke-Safely { Invoke-ApplyClick } })
@@ -1055,24 +1365,24 @@ function New-PatcherWindow {
 }
 
 if (-not $env:GOG_TEXT) {
-    Write-Host 'Opening the GoG World Patcher window...'
-    Write-Host 'Leave this black window open. It closes by itself when you are done.'
+    $Host.UI.RawUI.WindowTitle = 'GoG World Patcher (closes by itself)'
+    Write-Host 'This belongs to the GoG World Patcher window. It closes by itself when you are done.'
     $ui = $null
     try {
         $ui = New-PatcherWindow
         [void](Update-Window)
     } catch {
-        $ui = $null
-        Write-Host "`nThe window could not be opened ($($_.Exception.GetBaseException().Message))." -ForegroundColor Yellow
-        Write-Host "Using the text version instead.`n" -ForegroundColor Yellow
+        Start-TextVersion "The window could not be opened ($($_.Exception.GetBaseException().Message)). Using the text version instead."
+        exit 1
     }
-    if ($ui) {
-        [void]$ui.Win.ShowDialog()
-        exit 0
-    }
+    # Windows also minimizes the first window of a program that was started minimized: bring it back.
+    [void]$ui.Win.Dispatcher.BeginInvoke([Action]{ $ui.Win.WindowState = 'Normal'; [void]$ui.Win.Activate() }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
+    [void]$ui.Win.ShowDialog()
+    exit 0
 }
 
 # =========================== text version =========================
+if ($env:GOG_NOTE) { Write-Host "$env:GOG_NOTE`n" -ForegroundColor Yellow }
 $root = if ($env:GOG_ARG) { Resolve-ConfigDir $env:GOG_ARG } else { Find-ConfigDir }
 if (-not $root) { $root = $env:GOG_ARG }
 if (-not $root -or -not (Test-Path -LiteralPath $root -PathType Container)) {
@@ -1097,7 +1407,7 @@ else {
         Write-Host "  $CHAOS_NOTE" -ForegroundColor Yellow
     }
 }
-$pollution = (Ask 'Turn OFF GregTech pollution? [y/n]' @('y', 'n')) -eq 'y'
+$pollution = @{ y = 'off'; n = '' }[(Ask 'Turn OFF GregTech pollution? [y/n]' @('y', 'n'))]
 Write-Host 'Thaumcraft research: h = hard (GTNH default), e = easy (buy it with research points), k = keep as it is'
 $research = @{ h = 'hard'; e = 'easy'; k = '' }[(Ask 'Thaumcraft research? [h/e/k]' @('h', 'e', 'k'))]
 $su = (Ask 'Also set up ServerUtilities chunk claiming and chunk loading? [y/n]' @('y', 'n')) -eq 'y'
